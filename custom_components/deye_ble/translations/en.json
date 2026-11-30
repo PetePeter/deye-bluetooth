@@ -52,8 +52,9 @@
   "options": {
     "step": {
       "init": {
-        "title": "Deye BLE options",
+        "title": "Deye inverter options",
         "data": {
+          "transport": "Transport",
           "read_only": "Read only (block every inverter write)",
           "connection_mode": "Connection mode",
           "scan_interval": "Standard poll interval (seconds)",
@@ -65,11 +66,27 @@
           "profile": "Inverter type (register map)"
         },
         "data_description": {
+          "transport": "Switch this existing entry to WiFi by entering the logger's Modbus TCP address on the next step. The entry and its entities are kept.",
           "profile": "Detected once at setup. Pin it here if detection picked the wrong map; Auto-detect re-reads the inverter type. Saving a change reloads the integration.",
           "read_only": "On by default. While on, every setting change and clock sync is refused with an error and the entity keeps the inverter's value.",
           "connection_mode": "Standard reconnects every poll and leaves the logger's radio free for Deye Cloud. Live holds one link and polls fast: 'with Deye Cloud' releases it for a quiet window so the cloud upload keeps working; 'local only' never does, and Deye Cloud stops updating. A held link also occupies an ESP proxy slot and blocks the phone app."
         }
+      },
+      "tcp": {
+        "title": "Deye WiFi connection",
+        "description": "Enable Modbus TCP on logger Link1 or Link2. The connected logger serial must match this entry.",
+        "data": {
+          "host": "Logger IP address",
+          "port": "Modbus TCP port",
+          "unit": "Modbus unit ID"
+        }
       }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the logger. Check its IP address and Modbus TCP settings.",
+      "no_modbus_reply": "Connected to the logger, but it did not return a valid Modbus reply.",
+      "invalid_sn": "The connected logger serial does not match this entry.",
+      "invalid_host": "Enter the logger's IP address or host name."
     }
   }
 }

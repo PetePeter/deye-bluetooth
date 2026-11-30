@@ -34,6 +34,7 @@ from .const import (
     CONF_REASSERT,
     CONF_SCAN_INTERVAL,
     CONF_SLOW_INTERVAL,
+    CONF_TRANSPORT,
     CONNECTION_MODE_LABELS,
     DEFAULT_CLOUD_SYNC_INTERVAL,
     DEFAULT_CLOUD_WINDOW,
@@ -45,6 +46,8 @@ from .const import (
     DEFAULT_SLOW_INTERVAL,
     PROFILE_AUTO,
     DOMAIN,
+    TRANSPORT_BLE,
+    TRANSPORT_TCP,
     MAX_CLOUD_SYNC_INTERVAL,
     MAX_CLOUD_WINDOW,
     MAX_LIVE_INTERVAL,
@@ -58,7 +61,7 @@ from .const import (
 )
 from . import models as r
 from .helpers import apply_profile_choice, validate_logger_sn
-from .wifi_config_flow import async_step_wifi
+from .wifi_config_flow import async_step_tcp_options, async_step_wifi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -218,9 +221,24 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
     form and the dashboard always agree.
     """
 
+    def __init__(self) -> None:
+        self._pending_options: dict | None = None
+
+    async def async_step_tcp(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Configure or update Modbus TCP on the existing entry."""
+        return await async_step_tcp_options(self, user_input, _int_range)
+
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         entry = self.config_entry
+        if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) == TRANSPORT_TCP:
+            return await self.async_step_tcp(user_input)
+
         if user_input is not None:
+            transport = user_input.pop(CONF_TRANSPORT, TRANSPORT_BLE)
+            if transport == TRANSPORT_TCP:
+                self._pending_options = user_input
+                return await self.async_step_tcp()
+
             # The profile lives in entry.data (it picks the register map), not options.
             choice = user_input.pop(CONF_PROFILE)
             if (new_data := apply_profile_choice(entry.data, choice)) is not None:
@@ -234,6 +252,12 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
             return vol.Required(key, default=current.get(key, default))
 
         schema = vol.Schema({
+            opt(CONF_TRANSPORT, TRANSPORT_BLE): SelectSelector(
+                SelectSelectorConfig(options=[
+                    SelectOptionDict(value=TRANSPORT_BLE, label="Bluetooth (BLE)"),
+                    SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)"),
+                ])
+            ),
             opt(CONF_READ_ONLY, DEFAULT_READ_ONLY): bool,
             opt(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE): SelectSelector(
                 SelectSelectorConfig(options=[

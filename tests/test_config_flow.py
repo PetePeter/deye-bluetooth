@@ -6,16 +6,27 @@ import struct
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
-from custom_components.deye_ble.config_flow import DeyeBleConfigFlow
+from custom_components.deye_ble import async_setup_entry
+from custom_components.deye_ble import coordinator as coordinator_module
+from custom_components.deye_ble.config_flow import (
+    DeyeBleConfigFlow,
+    DeyeBleOptionsFlowHandler,
+)
+from custom_components.deye_ble import models as register_models
 from custom_components.deye_ble.const import (
+    CONF_ADDRESS,
     CONF_HOST,
     CONF_LOGGER_SN,
     CONF_PORT,
     CONF_TRANSPORT,
     CONF_UNIT,
+    CONF_PROFILE,
     DEFAULT_PORT,
     DEFAULT_UNIT,
+    DOMAIN,
     TRANSPORT_TCP,
 )
 
@@ -152,3 +163,171 @@ async def test_wifi_form_has_connection_fields_and_defaults():
     values = result["data_schema"]({CONF_HOST: "logger.local", CONF_LOGGER_SN: LOGGER_SN})
     assert values[CONF_PORT] == DEFAULT_PORT
     assert values[CONF_UNIT] == DEFAULT_UNIT
+
+
+@pytest.mark.asyncio
+async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloads_tcp(
+    monkeypatch, tmp_path
+):
+    entry = SimpleNamespace(
+        entry_id="stable-entry-id",
+        unique_id="aa:bb:cc:dd:ee:ff",
+        data={CONF_ADDRESS: "aa:bb:cc:dd:ee:ff", CONF_LOGGER_SN: LOGGER_SN},
+        options={},
+        pref_disable_new_entities=False,
+    )
+    entry.add_update_listener = lambda listener: lambda: None
+    entry.async_on_unload = lambda unload: None
+    reloads = []
+
+    class ConfigEntries:
+        def async_update_entry(self, target, *, data=None, options=None):
+            if data is not None:
+                target.data = data
+            if options is not None:
+                target.options = options
+
+        def async_schedule_reload(self, entry_id):
+            reloads.append(entry_id)
+
+        async def async_forward_entry_setups(self, entry, platforms):
+            return None
+
+    manager = ConfigEntries()
+    hass = HomeAssistant(str(tmp_path))
+    hass.config_entries = manager
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    flow.hass = hass
+    flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
+
+    registry = er.async_get(hass)
+    await registry.async_load()
+    unique_ids = [f"{LOGGER_SN}_battery_soc", f"{LOGGER_SN}_solar_power"]
+    before = [
+        registry.async_get_or_create(
+            "sensor", DOMAIN, unique_id,
+            suggested_object_id=unique_id.lower(), config_entry=entry,
+        ).entity_id
+        for unique_id in unique_ids
+    ]
+    before_entities = [
+        (entity_id, registry.entities[entity_id].unique_id,
+         registry.entities[entity_id].config_entry_id)
+        for entity_id in before
+    ]
+
+    start = await flow.async_step_init({
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+    })
+    server, port = await _tcp_server()
+    async with server:
+        result = await flow.async_step_tcp(_input(port))
+
+    class FakeCoordinator:
+        def __init__(self, hass, *, address, transport_factory, profile, console_uuids, persistent_transport):
+            self.address = address
+            self.transport_factory = transport_factory
+            self.persistent_transport = persistent_transport
+
+        async def async_apply_options(self, options):
+            return None
+
+        async def async_config_entry_first_refresh(self):
+            return None
+
+        async def async_update_listeners(self):
+            return None
+
+    monkeypatch.setattr(coordinator_module, "DeyeBleCoordinator", FakeCoordinator)
+    assert await async_setup_entry(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    after = [
+        registry.async_get_or_create(
+            "sensor", DOMAIN, unique_id,
+            suggested_object_id=unique_id.lower(), config_entry=entry,
+        ).entity_id
+        for unique_id in unique_ids
+    ]
+    after_entities = [
+        (entity_id, registry.entities[entity_id].unique_id,
+         registry.entities[entity_id].config_entry_id)
+        for entity_id in after
+    ]
+    await hass.async_stop()
+
+    assert start["step_id"] == "tcp"
+    assert result["type"] == "create_entry"
+    assert entry.entry_id == "stable-entry-id"
+    assert entry.unique_id == "aa:bb:cc:dd:ee:ff"
+    assert entry.data[CONF_LOGGER_SN] == LOGGER_SN
+    assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
+    assert reloads == ["stable-entry-id"]
+    assert after == before
+    assert after_entities == before_entities
+
+    transport = coordinator.transport_factory()
+    assert (coordinator.address, transport._host, transport._port, transport._unit,
+            coordinator.persistent_transport) == (
+        f"127.0.0.1:{port}", "127.0.0.1", port, DEFAULT_UNIT, True
+    )
+
+
+@pytest.mark.asyncio
+async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
+    entry = SimpleNamespace(
+        entry_id="stable-tcp-entry",
+        unique_id=LOGGER_SN,
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_HOST: "old.local",
+            CONF_PORT: DEFAULT_PORT,
+            CONF_UNIT: DEFAULT_UNIT,
+            CONF_LOGGER_SN: LOGGER_SN,
+        },
+        options={},
+        pref_disable_new_entities=False,
+    )
+    reloads = []
+
+    class ConfigEntries:
+        def async_update_entry(self, target, *, data=None, options=None):
+            if data is not None:
+                target.data = data
+
+        def async_schedule_reload(self, entry_id):
+            reloads.append(entry_id)
+
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
+    server, port = await _tcp_server()
+    async with server:
+        result = await flow.async_step_init({
+            CONF_HOST: "127.0.0.1",
+            CONF_PORT: port,
+            CONF_UNIT: DEFAULT_UNIT,
+        })
+
+    assert result["type"] == "create_entry"
+    assert entry.data[CONF_HOST] == "127.0.0.1"
+    assert entry.data[CONF_PORT] == port
+    assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
+    assert reloads == ["stable-tcp-entry"]
+
+    server, bad_port = await _tcp_server(serial="ABCDEFGHIJ")
+    async with server:
+        failed = await flow.async_step_init({
+            CONF_HOST: "127.0.0.1",
+            CONF_PORT: bad_port,
+            CONF_UNIT: DEFAULT_UNIT,
+        })
+
+    assert failed["type"].value == "form"
+    assert failed["errors"] == {"base": "invalid_sn"}
+    assert entry.entry_id == "stable-tcp-entry"
+    assert entry.unique_id == LOGGER_SN
+    assert entry.data[CONF_HOST] == "127.0.0.1"
+    assert reloads == ["stable-tcp-entry"]
