@@ -230,11 +230,10 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         entry = self.config_entry
-        if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) == TRANSPORT_TCP:
-            return await self.async_step_tcp(user_input)
+        current_transport = entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE)
 
         if user_input is not None:
-            transport = user_input.pop(CONF_TRANSPORT, TRANSPORT_BLE)
+            transport = user_input.pop(CONF_TRANSPORT, current_transport)
             if transport == TRANSPORT_TCP:
                 self._pending_options = user_input
                 return await self.async_step_tcp()
@@ -251,27 +250,40 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
         def opt(key, default):
             return vol.Required(key, default=current.get(key, default))
 
+        tcp = current_transport == TRANSPORT_TCP
         schema = vol.Schema({
-            opt(CONF_TRANSPORT, TRANSPORT_BLE): SelectSelector(
+            opt(CONF_TRANSPORT, current_transport): SelectSelector(
                 SelectSelectorConfig(options=[
+                    SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)")
+                ] if tcp else [
                     SelectOptionDict(value=TRANSPORT_BLE, label="Bluetooth (BLE)"),
                     SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)"),
                 ])
             ),
             opt(CONF_READ_ONLY, DEFAULT_READ_ONLY): bool,
-            opt(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE): SelectSelector(
-                SelectSelectorConfig(options=[
-                    SelectOptionDict(value=mode, label=label)
-                    for mode, label in CONNECTION_MODE_LABELS.items()
-                ])
+            **({
+                opt(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE): SelectSelector(
+                    SelectSelectorConfig(options=[
+                        SelectOptionDict(value=mode, label=label)
+                        for mode, label in CONNECTION_MODE_LABELS.items()
+                    ])
+                ),
+                opt(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL): _int_range(
+                    MIN_LIVE_INTERVAL, MAX_LIVE_INTERVAL
+                ),
+                opt(CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL): _int_range(
+                    MIN_CLOUD_SYNC_INTERVAL, MAX_CLOUD_SYNC_INTERVAL
+                ),
+                opt(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW): _int_range(
+                    MIN_CLOUD_WINDOW, MAX_CLOUD_WINDOW
+                ),
+            } if not tcp else {}),
+            opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL): _int_range(
+                MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL
             ),
-            opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL): _int_range(MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL),
-            opt(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL): _int_range(MIN_LIVE_INTERVAL, MAX_LIVE_INTERVAL),
-            opt(CONF_SLOW_INTERVAL, DEFAULT_SLOW_INTERVAL): _int_range(MIN_SLOW_INTERVAL, MAX_SLOW_INTERVAL),
-            opt(CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL): _int_range(
-                MIN_CLOUD_SYNC_INTERVAL, MAX_CLOUD_SYNC_INTERVAL
+            opt(CONF_SLOW_INTERVAL, DEFAULT_SLOW_INTERVAL): _int_range(
+                MIN_SLOW_INTERVAL, MAX_SLOW_INTERVAL
             ),
-            opt(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW): _int_range(MIN_CLOUD_WINDOW, MAX_CLOUD_WINDOW),
             opt(CONF_REASSERT, DEFAULT_REASSERT): bool,
             vol.Required(
                 CONF_PROFILE, default=entry.data.get(CONF_PROFILE, PROFILE_AUTO)

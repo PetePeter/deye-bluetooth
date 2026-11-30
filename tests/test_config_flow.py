@@ -19,18 +19,24 @@ from custom_components.deye_ble import models as register_models
 from custom_components.deye_ble.const import (
     CONF_ADDRESS,
     CONF_HOST,
+    CONF_INVERTER_SN,
     CONF_LOGGER_SN,
     CONF_PORT,
     CONF_TRANSPORT,
     CONF_UNIT,
     CONF_PROFILE,
+    CONF_READ_ONLY,
+    CONF_REASSERT,
+    CONF_SCAN_INTERVAL,
+    CONF_SLOW_INTERVAL,
     DEFAULT_PORT,
     DEFAULT_UNIT,
     DOMAIN,
     TRANSPORT_TCP,
 )
 
-LOGGER_SN = "1234567890"
+LOGGER_SN = "D25618391540"
+INVERTER_SN = "2507245326"
 
 
 def _serial_words(serial: str) -> list[int]:
@@ -38,7 +44,7 @@ def _serial_words(serial: str) -> list[int]:
     return [int.from_bytes(raw[i:i + 2], "big") for i in range(0, 10, 2)]
 
 
-async def _tcp_server(*, serial: str = LOGGER_SN, exception: bool = False):
+async def _tcp_server(*, serial: str = INVERTER_SN, exception: bool = False):
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         header = await reader.readexactly(7)
         transaction, protocol_id, length, unit = struct.unpack(">HHHB", header)
@@ -62,14 +68,13 @@ def _flow(existing=()):
     flow.hass = SimpleNamespace(
         config_entries=SimpleNamespace(async_entries=lambda domain: list(existing))
     )
-    flow.async_set_unique_id = _async_set_unique_id
+    async def set_unique_id(unique_id):
+        flow.assigned_unique_id = unique_id
+
+    flow.async_set_unique_id = set_unique_id
     flow._abort_if_unique_id_configured = lambda: None
     flow.async_create_entry = lambda **kwargs: {"type": "create_entry", **kwargs}
     return flow
-
-
-async def _async_set_unique_id(unique_id):
-    return None
 
 
 def _input(port: int, **overrides):
@@ -90,29 +95,42 @@ async def test_user_step_offers_bluetooth_and_wifi():
 
 
 @pytest.mark.asyncio
-async def test_wifi_step_validates_logger_and_creates_tcp_entry():
+async def test_wifi_step_keeps_logger_identity_and_stores_inverter_serial():
     server, port = await _tcp_server()
+    flow = _flow()
     async with server:
-        result = await _flow().async_step_wifi(_input(port))
+        result = await flow.async_step_wifi(_input(port))
 
     assert result["type"] == "create_entry"
     assert result["title"] == LOGGER_SN
+    assert flow.assigned_unique_id == LOGGER_SN
     assert result["data"] == {
         CONF_TRANSPORT: TRANSPORT_TCP,
         CONF_HOST: "127.0.0.1",
         CONF_PORT: port,
         CONF_UNIT: DEFAULT_UNIT,
         CONF_LOGGER_SN: LOGGER_SN,
+        CONF_INVERTER_SN: INVERTER_SN,
     }
 
 
 @pytest.mark.asyncio
-async def test_wifi_step_rejects_serial_mismatch():
-    server, port = await _tcp_server(serial="ABCDEFGHIJ")
+async def test_wifi_step_rejects_undecodable_inverter_serial():
+    server, port = await _tcp_server(serial="BAD-SERIAL")
     async with server:
         result = await _flow().async_step_wifi(_input(port))
     assert result["type"].value == "form"
     assert result["errors"] == {"base": "invalid_sn"}
+
+
+@pytest.mark.asyncio
+async def test_wifi_step_rejects_invalid_logger_serial():
+    server, port = await _tcp_server()
+    async with server:
+        result = await _flow().async_step_wifi(
+            _input(port, **{CONF_LOGGER_SN: "bad-serial"})
+        )
+    assert result["errors"] == {CONF_LOGGER_SN: "invalid_logger_sn"}
 
 
 @pytest.mark.asyncio
@@ -163,6 +181,88 @@ async def test_wifi_form_has_connection_fields_and_defaults():
     values = result["data_schema"]({CONF_HOST: "logger.local", CONF_LOGGER_SN: LOGGER_SN})
     assert values[CONF_PORT] == DEFAULT_PORT
     assert values[CONF_UNIT] == DEFAULT_UNIT
+
+
+@pytest.mark.asyncio
+async def test_tcp_options_form_keeps_shared_options_and_only_offers_wifi():
+    entry = SimpleNamespace(
+        entry_id="tcp-options-form",
+        data={CONF_TRANSPORT: TRANSPORT_TCP},
+        options={},
+    )
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    result = await flow.async_step_init()
+
+    field_names = {key.schema for key in result["data_schema"].schema}
+    assert {
+        CONF_TRANSPORT,
+        CONF_READ_ONLY,
+        CONF_SCAN_INTERVAL,
+        CONF_SLOW_INTERVAL,
+        CONF_REASSERT,
+        CONF_PROFILE,
+    } <= field_names
+    assert not {
+        "connection_mode",
+        "live_interval",
+        "cloud_sync_interval",
+        "cloud_window",
+    } & field_names
+
+    transport_selector = next(
+        selector
+        for key, selector in result["data_schema"].schema.items()
+        if key.schema == CONF_TRANSPORT
+    )
+    assert [option["value"] for option in transport_selector.config["options"]] == [
+        TRANSPORT_TCP
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ble_to_tcp_switch_rejects_known_different_inverter():
+    entry = SimpleNamespace(
+        entry_id="ble-known-inverter",
+        unique_id="aa:bb:cc:dd:ee:ff",
+        data={CONF_ADDRESS: "aa:bb:cc:dd:ee:ff", CONF_LOGGER_SN: LOGGER_SN},
+        options={},
+    )
+    reloads = []
+
+    class ConfigEntries:
+        def async_update_entry(self, target, *, data=None, options=None):
+            if data is not None:
+                target.data = data
+
+        def async_schedule_reload(self, entry_id):
+            reloads.append(entry_id)
+
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    flow.hass = SimpleNamespace(
+        config_entries=ConfigEntries(),
+        data={DOMAIN: {entry.entry_id: SimpleNamespace(data={
+            "inverter_serial": "9999999999",
+        })}},
+    )
+    flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
+    pending = await flow.async_step_init({
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+    })
+
+    server, port = await _tcp_server()
+    async with server:
+        result = await flow.async_step_tcp(_input(port))
+
+    assert pending["step_id"] == "tcp"
+    assert result["errors"] == {"base": "wrong_inverter"}
+    assert entry.data == {
+        CONF_ADDRESS: "aa:bb:cc:dd:ee:ff",
+        CONF_LOGGER_SN: LOGGER_SN,
+    }
+    assert reloads == []
 
 
 @pytest.mark.asyncio
@@ -262,6 +362,7 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
     assert entry.entry_id == "stable-entry-id"
     assert entry.unique_id == "aa:bb:cc:dd:ee:ff"
     assert entry.data[CONF_LOGGER_SN] == LOGGER_SN
+    assert entry.data[CONF_INVERTER_SN] == INVERTER_SN
     assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
     assert reloads == ["stable-entry-id"]
     assert after == before
@@ -285,8 +386,9 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
             CONF_PORT: DEFAULT_PORT,
             CONF_UNIT: DEFAULT_UNIT,
             CONF_LOGGER_SN: LOGGER_SN,
+            CONF_INVERTER_SN: INVERTER_SN,
         },
-        options={},
+        options={"read_only": True},
         pref_disable_new_entities=False,
     )
     reloads = []
@@ -295,6 +397,8 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
         def async_update_entry(self, target, *, data=None, options=None):
             if data is not None:
                 target.data = data
+            if options is not None:
+                target.options = options
 
         def async_schedule_reload(self, entry_id):
             reloads.append(entry_id)
@@ -303,30 +407,54 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
     flow.__dict__["_config_entry"] = entry
     flow.hass = SimpleNamespace(config_entries=ConfigEntries())
     flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
+    initial = await flow.async_step_init()
+    pending = await flow.async_step_init({
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_READ_ONLY: False,
+        CONF_SCAN_INTERVAL: 45,
+        CONF_SLOW_INTERVAL: 360,
+        CONF_REASSERT: True,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+    })
     server, port = await _tcp_server()
     async with server:
-        result = await flow.async_step_init({
+        result = await flow.async_step_tcp({
             CONF_HOST: "127.0.0.1",
             CONF_PORT: port,
             CONF_UNIT: DEFAULT_UNIT,
         })
 
+    assert initial["step_id"] == "init"
+    assert pending["step_id"] == "tcp"
+    assert pending["data_schema"]({}) == {
+        CONF_HOST: "old.local",
+        CONF_PORT: DEFAULT_PORT,
+        CONF_UNIT: DEFAULT_UNIT,
+    }
     assert result["type"] == "create_entry"
     assert entry.data[CONF_HOST] == "127.0.0.1"
     assert entry.data[CONF_PORT] == port
     assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
+    assert entry.data[CONF_LOGGER_SN] == LOGGER_SN
+    assert entry.data[CONF_INVERTER_SN] == INVERTER_SN
+    assert result["data"] == {
+        CONF_READ_ONLY: False,
+        CONF_SCAN_INTERVAL: 45,
+        CONF_SLOW_INTERVAL: 360,
+        CONF_REASSERT: True,
+    }
     assert reloads == ["stable-tcp-entry"]
 
     server, bad_port = await _tcp_server(serial="ABCDEFGHIJ")
     async with server:
-        failed = await flow.async_step_init({
+        failed = await flow.async_step_tcp({
             CONF_HOST: "127.0.0.1",
             CONF_PORT: bad_port,
             CONF_UNIT: DEFAULT_UNIT,
         })
 
     assert failed["type"].value == "form"
-    assert failed["errors"] == {"base": "invalid_sn"}
+    assert failed["errors"] == {"base": "wrong_inverter"}
     assert entry.entry_id == "stable-tcp-entry"
     assert entry.unique_id == LOGGER_SN
     assert entry.data[CONF_HOST] == "127.0.0.1"

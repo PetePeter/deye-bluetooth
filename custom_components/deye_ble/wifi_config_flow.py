@@ -7,6 +7,7 @@ from . import codec
 from .const import (
     CONF_ADDRESS,
     CONF_HOST,
+    CONF_INVERTER_SN,
     CONF_LOGGER_SN,
     CONF_PORT,
     CONF_PROFILE,
@@ -24,17 +25,17 @@ from .transport_base import DeyeTransportError
 
 
 class TcpConfigError(Exception):
-    """A user-facing TCP setup validation failure."""
+    """A user-facing TCP validation failure."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
 
 
-async def async_validate_tcp_logger(
-    host: str, port: int, unit: int, expected_sn: str | None = None
+async def async_validate_tcp_inverter(
+    host: str, port: int, unit: int, expected_inverter_sn: str | None = None
 ) -> str:
-    """Read and validate the logger serial over Modbus TCP."""
+    """Read a valid inverter serial and optionally match a known inverter."""
     host = host.strip()
     if not host:
         raise TcpConfigError("invalid_host")
@@ -53,45 +54,64 @@ async def async_validate_tcp_logger(
         await transport.disconnect()
 
     try:
-        logger_sn = validate_logger_sn(codec.serial({3: words}, 3) or "")
-        if expected_sn is not None and logger_sn != validate_logger_sn(expected_sn):
-            raise ValueError("serial does not match the configured logger")
+        inverter_sn = validate_logger_sn(codec.serial({3: words}, 3) or "")
+        if (
+            expected_inverter_sn is not None
+            and inverter_sn != validate_logger_sn(expected_inverter_sn)
+        ):
+            raise TcpConfigError("wrong_inverter")
     except ValueError as exc:
         raise TcpConfigError("invalid_sn") from exc
-    return logger_sn
+    return inverter_sn
+
+
+def _known_inverter_sn(flow) -> str | None:
+    """Return an inverter serial already learned by this entry, if available."""
+    entry = flow.config_entry
+    if stored := entry.data.get(CONF_INVERTER_SN):
+        return stored
+
+    coordinators = getattr(flow.hass, "data", {}).get(DOMAIN, {})
+    coordinator = coordinators.get(entry.entry_id)
+    values = getattr(coordinator, "data", None) or {}
+    return values.get("inverter_serial")
 
 
 async def async_step_wifi(flow, user_input, int_range):
-    """Validate a WiFi logger and create its entry when its serial matches."""
+    """Create a WiFi entry after validating its ID and inverter reply."""
     errors: dict[str, str] = {}
     if user_input is not None:
         host = user_input[CONF_HOST].strip()
         port = user_input[CONF_PORT]
         unit = user_input[CONF_UNIT]
         try:
-            logger_sn = await async_validate_tcp_logger(
-                host, port, unit, user_input[CONF_LOGGER_SN]
-            )
-        except TcpConfigError as exc:
-            errors[CONF_HOST if exc.code == "invalid_host" else "base"] = exc.code
+            logger_sn = validate_logger_sn(user_input[CONF_LOGGER_SN])
+        except ValueError:
+            errors[CONF_LOGGER_SN] = "invalid_logger_sn"
         else:
-            if any(
-                entry.data.get(CONF_LOGGER_SN) == logger_sn
-                for entry in flow.hass.config_entries.async_entries(DOMAIN)
-            ):
-                return flow.async_abort(reason="already_configured")
-            await flow.async_set_unique_id(logger_sn)
-            flow._abort_if_unique_id_configured()
-            return flow.async_create_entry(
-                title=logger_sn,
-                data={
-                    CONF_TRANSPORT: TRANSPORT_TCP,
-                    CONF_HOST: host,
-                    CONF_PORT: port,
-                    CONF_UNIT: unit,
-                    CONF_LOGGER_SN: logger_sn,
-                },
-            )
+            try:
+                inverter_sn = await async_validate_tcp_inverter(host, port, unit)
+            except TcpConfigError as exc:
+                errors[CONF_HOST if exc.code == "invalid_host" else "base"] = exc.code
+            else:
+                if any(
+                    entry.data.get(CONF_LOGGER_SN) == logger_sn
+                    for entry in flow.hass.config_entries.async_entries(DOMAIN)
+                ):
+                    return flow.async_abort(reason="already_configured")
+                await flow.async_set_unique_id(logger_sn)
+                flow._abort_if_unique_id_configured()
+                return flow.async_create_entry(
+                    title=logger_sn,
+                    data={
+                        CONF_TRANSPORT: TRANSPORT_TCP,
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_UNIT: unit,
+                        CONF_LOGGER_SN: logger_sn,
+                        CONF_INVERTER_SN: inverter_sn,
+                    },
+                )
 
     schema = vol.Schema({
         vol.Required(CONF_HOST): str,
@@ -107,12 +127,13 @@ async def async_step_tcp_options(flow, user_input, int_range):
     entry = flow.config_entry
     errors: dict[str, str] = {}
     if user_input is not None:
+        expected_inverter_sn = _known_inverter_sn(flow)
         try:
-            await async_validate_tcp_logger(
+            inverter_sn = await async_validate_tcp_inverter(
                 user_input[CONF_HOST],
                 user_input[CONF_PORT],
                 user_input[CONF_UNIT],
-                entry.data[CONF_LOGGER_SN],
+                expected_inverter_sn,
             )
         except TcpConfigError as exc:
             errors[CONF_HOST if exc.code == "invalid_host" else "base"] = exc.code
@@ -127,6 +148,7 @@ async def async_step_tcp_options(flow, user_input, int_range):
                 CONF_PORT: user_input[CONF_PORT],
                 CONF_UNIT: user_input[CONF_UNIT],
                 CONF_LOGGER_SN: entry.data[CONF_LOGGER_SN],
+                CONF_INVERTER_SN: inverter_sn,
             })
 
             pending_options = getattr(flow, "_pending_options", None)
