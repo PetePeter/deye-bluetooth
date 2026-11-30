@@ -15,6 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.deye_ble import transport as t
+from custom_components.deye_ble.transport_base import DeyeTransportError
+
+
+def test_legacy_ble_error_is_transport_error_alias():
+    assert t.DeyeBleError is DeyeTransportError
 
 
 class FakeBleakClient:

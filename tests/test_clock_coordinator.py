@@ -57,7 +57,7 @@ def _make_coordinator(transport, **kwargs):
     coordinator = coord_mod.DeyeBleCoordinator(
         hass=None,
         address="AA:BB:CC:DD:EE:FF",
-        transport_factory=lambda _dev: transport,
+        transport_factory=lambda: transport,
         **kwargs,
     )
     coordinator._resolve_device = lambda: None
@@ -110,7 +110,7 @@ async def test_failed_clock_read_keeps_previous_snapshot(monkeypatch):
     coordinator = _make_coordinator(FakeTransport(_frames_with_clock()))
     await _poll(coordinator)
 
-    coordinator._transport_factory = lambda _dev: FakeTransport(
+    coordinator._transport_factory = lambda: FakeTransport(
         _frames_with_clock(), fail_on_block=0x003E,
     )
     _freeze_now(monkeypatch, NOW + timedelta(minutes=10))
@@ -729,7 +729,7 @@ async def test_a_failed_attempt_gets_a_fresh_link(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         # The first link fails every flag write; later ones are healthy.
         broken = not built
         fake = FakeInverter(
@@ -790,7 +790,7 @@ async def test_outcome_survives_a_failed_poll(monkeypatch):
     # The refresh the service triggers then fails outright — the exact path the
     # first version of this test missed by polling successfully first, which
     # left the outcome already stamped and the failure path unexercised.
-    coordinator._resolve_device = _raise_no_device
+    coordinator._transport_factory = _raise_no_device
     data = await _poll(coordinator)
 
     assert data["clock_sync_result"] == const.SYNC_OK
@@ -798,7 +798,9 @@ async def test_outcome_survives_a_failed_poll(monkeypatch):
 
 
 def _raise_no_device():
-    raise RuntimeError("BLE device not found")
+    from custom_components.deye_ble.transport_base import DeyeTransportError
+
+    raise DeyeTransportError("BLE device not found")
 
 
 @pytest.mark.asyncio
@@ -821,7 +823,7 @@ async def test_outcome_survives_the_escalation_failure(monkeypatch):
     coordinator._consecutive_failures = coordinator._max_failures - 1
     await coordinator.async_sync_clock()
 
-    coordinator._resolve_device = _raise_no_device
+    coordinator._transport_factory = _raise_no_device
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
 
@@ -892,7 +894,7 @@ async def test_a_mismatched_attempt_keeps_its_link(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         # Corrupts the year on the first window only: attempt 1 verifies false
         # without raising, attempt 2 succeeds.
         fake = FakeInverter(clock, flags=SYNC_ON, corrupt_attempts=(1,))
@@ -1310,7 +1312,7 @@ async def test_a_transport_error_cannot_erase_a_known_bad_clock(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         first = not built
         fake = FakeInverter(
             clock, flags=SYNC_ON,
@@ -1536,7 +1538,7 @@ async def test_known_wrong_survives_a_later_unverified_attempt(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         first = not built
         fake = FakeInverter(
             clock, flags=SYNC_ON,

@@ -92,6 +92,18 @@ def _stub_ble_device(monkeypatch, *, present=True):
     monkeypatch.setattr(coord_mod, "async_ble_device_from_address", _lookup)
 
 
+def _missing_transport():
+    from custom_components.deye_ble.transport_base import DeyeTransportError
+
+    raise DeyeTransportError("BLE device AA:BB:CC:DD:EE:FF not found")
+
+
+def _missing_device_transport():
+    from custom_components.deye_ble.transport_base import DeyeDeviceNotFound
+
+    raise DeyeDeviceNotFound("BLE device AA:BB:CC:DD:EE:FF not found")
+
+
 # --- dry-run tests -----------------------------------------------------------
 
 class TestReadOnly:
@@ -103,7 +115,7 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=True,
         )
         # No device stub: the refusal must not depend on the device being found.
@@ -116,7 +128,7 @@ class TestReadOnly:
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         coordinator = DeyeBleCoordinator(
-            hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=lambda _dev: None,
+            hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=lambda: None,
         )
         assert coordinator.read_only is True
 
@@ -130,7 +142,7 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
         coordinator._resolve_device = lambda: None
@@ -150,7 +162,7 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
         coordinator._resolve_device = lambda: None
@@ -169,7 +181,7 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
         coordinator._resolve_device = lambda: None
@@ -188,7 +200,7 @@ class TestWriteMany:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=read_only,
         )
         coordinator._resolve_device = lambda: None
@@ -252,7 +264,7 @@ class TestCarryForward:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
         )
         coordinator._resolve_device = lambda: None
         # Prior cycle had an optimistic discharge_soc; a telemetry-only poll must
@@ -280,7 +292,7 @@ class TestCarryForward:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
         )
         coordinator._resolve_device = lambda: None
         coordinator.async_set_updated_data({key: value})
@@ -304,7 +316,7 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=False,
         )
@@ -327,7 +339,7 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=True,
         )
@@ -352,7 +364,7 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=True,
         )
@@ -375,7 +387,7 @@ class TestBLEBusy:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: WriteableFakeTransport(),
+            transport_factory=lambda: WriteableFakeTransport(),
             read_only=False,
         )
         _stub_ble_device(monkeypatch, present=False)
@@ -384,20 +396,32 @@ class TestBLEBusy:
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
 
     @pytest.mark.asyncio
-    async def test_poll_device_not_found_raises_update_failed(self, monkeypatch):
+    async def test_poll_transport_not_found_raises_update_failed(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+        from custom_components.deye_ble.transport_base import DeyeTransportError
         from homeassistant.helpers.update_coordinator import UpdateFailed
 
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: WriteableFakeTransport(),
+            transport_factory=_missing_transport,
         )
-        # Real _resolve_device runs; the bluetooth lookup returns no device.
-        _stub_ble_device(monkeypatch, present=False)
 
         with pytest.raises(UpdateFailed, match="not found"):
             await coordinator._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_dump_transport_not_found_raises_home_assistant_error(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="AA:BB:CC:DD:EE:FF",
+            transport_factory=_missing_device_transport,
+        )
+
+        with pytest.raises(HomeAssistantError, match="not found"):
+            await coordinator.async_dump_registers(0, 1)
 
 
 # --- Transient failure tolerance ---------------------------------------------
@@ -412,7 +436,7 @@ class TestFailureTolerance:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             max_failures=max_failures,
         )
         coordinator._resolve_device = lambda: None
@@ -427,7 +451,7 @@ class TestFailureTolerance:
 
         # Next poll fails — but we have prior data and are under threshold.
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
         result = await coordinator._async_update_data()
 
@@ -445,7 +469,7 @@ class TestFailureTolerance:
         coordinator.async_set_updated_data(good)
 
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
 
         # Failures 1 and 2 are tolerated.
@@ -462,13 +486,13 @@ class TestFailureTolerance:
         coordinator.async_set_updated_data(good)
 
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
         await coordinator._async_update_data()
         assert coordinator._consecutive_failures == 1
 
         # A recovered poll clears the run.
-        coordinator._transport_factory = lambda _dev: WriteableFakeTransport()
+        coordinator._transport_factory = lambda: WriteableFakeTransport()
         await coordinator._async_update_data()
         assert coordinator._consecutive_failures == 0
 
@@ -498,7 +522,7 @@ class TestWriteRetry:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             write_attempts=attempts,
         )
@@ -630,7 +654,7 @@ def _counting_factory(behaviors=None):
     created: list[CountingTransport] = []
     behaviors = behaviors or [{}]
 
-    def factory(_dev):
+    def factory():
         kw = behaviors[min(len(created), len(behaviors) - 1)]
         t = CountingTransport(**kw)
         created.append(t)

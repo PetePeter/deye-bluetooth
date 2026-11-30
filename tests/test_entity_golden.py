@@ -54,7 +54,7 @@ async def _snapshot(profile: str, decoded_data: dict) -> list[dict]:
     coordinator = DeyeBleCoordinator(
         hass=None,
         address="00:00:00:00:00:00",
-        transport_factory=DeyeBleTransport,
+        transport_factory=lambda: DeyeBleTransport(object()),
         profile=profile,
     )
     coordinator.data = decoded_data

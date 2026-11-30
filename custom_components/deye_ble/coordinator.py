@@ -6,6 +6,7 @@ SN validation live in helpers.py and stay unit-testable without HA.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import asyncio
 import logging
 import time
@@ -70,6 +71,7 @@ from .helpers import (
     time_of_day_drift_seconds,
     verify_readback,
 )
+from .transport_base import DeyeDeviceNotFound, DeyeTransport, DeyeTransportError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,7 +88,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         self,
         hass,
         address: str,
-        transport_factory,  # (BLEDevice) -> DeyeBleTransport
+        transport_factory: Callable[[], DeyeTransport],
         scan_interval: int = DEFAULT_SCAN_INTERVAL,
         slow_interval: int = DEFAULT_SLOW_INTERVAL,
         read_only: bool = DEFAULT_READ_ONLY,
@@ -262,7 +264,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                 _LOGGER.debug("dropping persistent BLE link failed", exc_info=True)
 
     @asynccontextmanager
-    async def _session(self, ble_device):
+    async def _session(self, _ble_device=None):
         """Yield a connected transport following the connection mode.
 
         STANDARD (and a LIVE_CLOUD quiet window): open a fresh session and close
@@ -271,13 +273,13 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         call cleanly reconnects. Callers hold ``_ble_lock`` around this.
         """
         if not self._hold_link():
-            async with self._transport_factory(ble_device) as transport:
+            async with self._transport_factory() as transport:
                 self._remember_console_uuids(transport)
                 yield transport
             return
 
         if self._persistent is None:
-            transport = self._transport_factory(ble_device)
+            transport = self._transport_factory()
             await transport.connect()
             self._remember_console_uuids(transport)
             self._persistent = transport
@@ -314,9 +316,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         Called at setup only when the entry has no cached profile; the result
         is stored in entry.data so later polls and writes never re-detect.
         """
-        ble_device = self._resolve_device()
         async with self._ble_lock:
-            async with self._session(ble_device) as transport:
+            async with self._session() as transport:
                 self._profile = await async_detect_profile(transport)
         return self._profile
 
@@ -356,14 +357,12 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                     await self._drop_persistent()
                 return self.data
 
-            ble_device = self._resolve_device()
-
             # Decide once per cycle — re-checking after the await could acknowledge
             # a dirty mark that arrived mid-poll without the slow tier being read.
             tiers = self._due_tiers()
 
             async with self._ble_lock:
-                async with self._session(ble_device) as transport:
+                async with self._session() as transport:
                     data, slow_complete = await async_read_tiers(
                         transport, profile=self._profile, tiers=tiers,
                     )
@@ -500,15 +499,13 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         via the BLE lock (one central at a time). 100-reg reads get no BLE reply,
         so the default block size matches the small-read limit.
         """
-        ble_device = async_ble_device_from_address(
-            self.hass, self._address, connectable=True
-        )
-        if ble_device is None:
-            raise HomeAssistantError(f"BLE device {self._address} not found")
-
         lines: list[str] = []
         async with self._ble_lock:
-            async with self._transport_factory(ble_device) as transport:
+            try:
+                transport = self._transport_factory()
+            except DeyeDeviceNotFound as exc:
+                raise HomeAssistantError(str(exc)) from exc
+            async with transport as transport:
                 await transport.handshake()
                 addr = start
                 while addr < end:

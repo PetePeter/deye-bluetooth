@@ -292,7 +292,7 @@ class _SinglePhaseTransport:
 @pytest.mark.asyncio
 async def test_detect_profile_then_polls_never_read_the_device_type():
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t)
+    coordinator = _coordinator(lambda: t)
     assert await coordinator.async_detect_profile() == r.PROFILE_SINGLE_PHASE
 
     t.reads.clear()
@@ -305,7 +305,7 @@ async def test_detect_profile_then_polls_never_read_the_device_type():
 async def test_single_phase_write_lands_on_the_single_phase_register(monkeypatch):
     _stub_ble_device(monkeypatch)
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
     coordinator._write_backoff = 0
 
     reg = coordinator.register_profile.controls["max_sell_power"]
@@ -320,7 +320,7 @@ async def test_single_phase_clock_sync_writes_only_the_clock_block(monkeypatch):
     clock = VirtualClock(NOW)
     _install_virtual_clock(monkeypatch, clock)
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
 
     await coordinator.async_sync_clock()
 
@@ -366,7 +366,7 @@ async def test_single_phase_slow_tier_is_acknowledged_with_an_unset_tou_slot(clo
     t = _SinglePhaseTransport()
     t.words[250] = 0xFFFF                          # unset slot time: no tou_slots
     coordinator = _coordinator(
-        lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
+        lambda: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
     )
     data = await _poll(coordinator)
     assert "tou_slots" not in data
@@ -404,7 +404,7 @@ async def test_write_queued_behind_a_poll_is_refused_if_read_only_turns_on(monke
 
     _stub_ble_device(monkeypatch)
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
 
     await coordinator._ble_lock.acquire()          # a poll holds the link
     write = asyncio.ensure_future(coordinator.async_write(232, 1))
@@ -428,7 +428,7 @@ async def test_failed_slow_block_is_retried_once_then_acknowledged(clock):
 
     t = _ClockBlockFails()
     coordinator = _coordinator(
-        lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
+        lambda: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
     )
     await _poll(coordinator)                       # slow block 18 fails
 

@@ -33,6 +33,7 @@ def register_sync_clock_service(hass, coordinator) -> None:
 async def async_setup_entry(hass, entry) -> bool:
     """Set up Deye BLE from a config entry."""
     from homeassistant.config_entries import ConfigEntry  # noqa: F811
+    from homeassistant.components.bluetooth import async_ble_device_from_address
 
     address = entry.data[CONF_ADDRESS]
     logger_sn = entry.data[CONF_LOGGER_SN]
@@ -41,8 +42,15 @@ async def async_setup_entry(hass, entry) -> bool:
 
     console_uuids: dict[str, str] = {}
 
-    def _make_transport(ble_device):
+    def _make_transport():
         from .transport import DeyeBleTransport
+        from .transport_base import DeyeDeviceNotFound
+
+        ble_device = async_ble_device_from_address(
+            hass, address, connectable=True
+        )
+        if ble_device is None:
+            raise DeyeDeviceNotFound(f"BLE device {address} not found")
         return DeyeBleTransport(ble_device, **console_uuids)
 
     from homeassistant.exceptions import ConfigEntryNotReady
