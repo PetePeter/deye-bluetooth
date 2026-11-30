@@ -5,6 +5,14 @@ DOMAIN = "deye_ble"
 
 CONF_LOGGER_SN = "logger_sn"
 CONF_ADDRESS = "address"
+CONF_TRANSPORT = "transport"
+TRANSPORT_BLE = "ble"
+TRANSPORT_TCP = "tcp"
+CONF_HOST = "host"
+CONF_PORT = "port"
+CONF_UNIT = "unit"
+DEFAULT_PORT = 502
+DEFAULT_UNIT = 1
 CONF_PROFILE = "profile"   # entry.data: register map, detected once at setup
 PROFILE_AUTO = "auto"      # Options choice: drop the cached profile and re-detect
 CONF_READ_ONLY = "read_only"

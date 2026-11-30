@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("homeassistant")
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.deye_ble import protocol as p
 from custom_components.deye_ble.models import DISCHARGE_SOC_REGS, REG_MAX_SELL_POWER
@@ -702,3 +703,51 @@ class TestKeepalive:
 
         assert len(created) == 2
         assert all(t.connects == 1 and t.disconnects == 1 for t in created)
+
+    @pytest.mark.asyncio
+    async def test_persistent_transport_ignores_ble_modes_and_quiet_windows(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="10.98.2.22:502",
+            transport_factory=factory,
+            persistent_transport=True,
+        )
+        await coordinator.async_apply_options({
+            "connection_mode": "live_cloud",
+            "scan_interval": 30,
+            "live_interval": 2,
+            "cloud_sync_interval": 1,
+            "cloud_window": 10,
+        })
+
+        assert coordinator.connection_mode == "standard"
+        assert coordinator.update_interval.total_seconds() == 30
+        assert coordinator._in_quiet_window() is False
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert len(created) == 1
+        assert created[0].connects == 1
+        assert created[0].disconnects == 0
+        await coordinator.async_close()
+        assert created[0].disconnects == 1
+
+    @pytest.mark.asyncio
+    async def test_tcp_poll_failure_log_uses_host_port_label(self, caplog):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, _created = _counting_factory(behaviors=[{"fail_on_block": 0x024A}])
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="10.98.2.22:502",
+            transport_factory=factory,
+            persistent_transport=True,
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert "10.98.2.22:502" in caplog.text

@@ -7,7 +7,20 @@ from __future__ import annotations
 
 import logging
 
-from .const import CONF_ADDRESS, CONF_LOGGER_SN, CONF_PROFILE, DOMAIN
+from .const import (
+    CONF_ADDRESS,
+    CONF_HOST,
+    CONF_LOGGER_SN,
+    CONF_PORT,
+    CONF_PROFILE,
+    CONF_TRANSPORT,
+    CONF_UNIT,
+    DEFAULT_PORT,
+    DEFAULT_UNIT,
+    DOMAIN,
+    TRANSPORT_BLE,
+    TRANSPORT_TCP,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,28 +43,51 @@ def register_sync_clock_service(hass, coordinator) -> None:
     hass.services.async_register(DOMAIN, "sync_clock", _sync_clock_service)
 
 
-async def async_setup_entry(hass, entry) -> bool:
-    """Set up Deye BLE from a config entry."""
-    from homeassistant.config_entries import ConfigEntry  # noqa: F811
-    from homeassistant.components.bluetooth import async_ble_device_from_address
+def _build_transport_factory(hass, entry, console_uuids):
+    """Build the transport factory, coordinator label, and persistence policy."""
+    if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) == TRANSPORT_TCP:
+        host = entry.data[CONF_HOST]
+        port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+        unit = entry.data.get(CONF_UNIT, DEFAULT_UNIT)
+
+        def _make_tcp_transport():
+            from .tcp_transport import DeyeTcpTransport
+
+            return DeyeTcpTransport(host, port=port, unit=unit)
+
+        return f"{host}:{port}", _make_tcp_transport, True
+
+    if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) != TRANSPORT_BLE:
+        raise ValueError(f"unsupported Deye transport: {entry.data[CONF_TRANSPORT]}")
 
     address = entry.data[CONF_ADDRESS]
-    logger_sn = entry.data[CONF_LOGGER_SN]
 
-    _LOGGER.info("Setting up Deye BLE for %s (%s)", logger_sn, address)
+    def _make_ble_transport():
+        from homeassistant.components.bluetooth import async_ble_device_from_address
 
-    console_uuids: dict[str, str] = {}
-
-    def _make_transport():
         from .transport import DeyeBleTransport
         from .transport_base import DeyeDeviceNotFound
 
-        ble_device = async_ble_device_from_address(
-            hass, address, connectable=True
-        )
+        ble_device = async_ble_device_from_address(hass, address, connectable=True)
         if ble_device is None:
             raise DeyeDeviceNotFound(f"BLE device {address} not found")
         return DeyeBleTransport(ble_device, **console_uuids)
+
+    return address, _make_ble_transport, False
+
+
+async def async_setup_entry(hass, entry) -> bool:
+    """Set up Deye BLE from a config entry."""
+    from homeassistant.config_entries import ConfigEntry  # noqa: F811
+
+    console_uuids: dict[str, str] = {}
+    address, _make_transport, persistent_transport = _build_transport_factory(
+        hass, entry, console_uuids
+    )
+    logger_sn = entry.data[CONF_LOGGER_SN]
+
+    transport_type = entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE)
+    _LOGGER.info("Setting up Deye %s for %s (%s)", transport_type.upper(), logger_sn, address)
 
     from homeassistant.exceptions import ConfigEntryNotReady
 
@@ -67,6 +103,7 @@ async def async_setup_entry(hass, entry) -> bool:
         hass, address=address, transport_factory=_make_transport,
         profile=entry.data.get(CONF_PROFILE, r.PROFILE_THREE_PHASE),
         console_uuids=console_uuids,
+        persistent_transport=persistent_transport,
     )
     await coordinator.async_apply_options(entry.options)
 
@@ -119,5 +156,5 @@ async def async_unload_entry(hass, entry) -> bool:
     ):
         coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
         if coordinator is not None:
-            await coordinator.async_close()  # release any held BLE link
+            await coordinator.async_close()  # release any held transport session
     return unload_ok

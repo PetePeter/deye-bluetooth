@@ -100,6 +100,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         cloud_window: int = DEFAULT_CLOUD_WINDOW,
         profile: str = r.PROFILE_THREE_PHASE,
         console_uuids: dict[str, str] | None = None,
+        persistent_transport: bool = False,
     ) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN)
         self._address = address
@@ -128,6 +129,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         # waits for the link lock; awaited on unload so it cannot outlive us.
         self._pending_enable = None
         self._mode = connection_mode
+        self._persistent_transport = persistent_transport
         self._cloud_sync_interval = cloud_sync_interval
         self._cloud_window = cloud_window
         # LIVE_CLOUD quiet-window schedule (monotonic); 0.0 = not yet armed.
@@ -199,18 +201,24 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL
         )
         self._cloud_window = options.get(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW)
-        mode = options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
+        mode = (
+            MODE_STANDARD
+            if self._persistent_transport
+            else options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
+        )
         if mode != self._mode:
             self._mode = mode
             self._next_quiet = self._quiet_until = 0.0
         self._apply_update_interval()
-        if self._mode == MODE_STANDARD:
+        if self._mode == MODE_STANDARD and not self._persistent_transport:
             async with self._link_lock:
                 await self._drop_persistent()
 
     def _hold_link(self) -> bool:
         """Reuse one link: the LIVE modes, outside a quiet window."""
-        return self._mode != MODE_STANDARD and time.monotonic() >= self._quiet_until
+        return self._persistent_transport or (
+            self._mode != MODE_STANDARD and time.monotonic() >= self._quiet_until
+        )
 
     def _in_quiet_window(self) -> bool:
         """True while LIVE_CLOUD is giving the logger its radio back.
@@ -220,7 +228,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         stand down: a write or clock sync the user asks for during a window
         still runs, on a fresh session that is closed again afterwards.
         """
-        if self._mode != MODE_LIVE_CLOUD:
+        if self._persistent_transport or self._mode != MODE_LIVE_CLOUD:
             return False
         now = time.monotonic()
         if now < self._quiet_until:
@@ -260,16 +268,17 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             try:
                 await transport.disconnect()
             except Exception:  # noqa: BLE001 — teardown is best-effort
-                _LOGGER.debug("dropping persistent BLE link failed", exc_info=True)
+                _LOGGER.debug("dropping persistent transport link failed", exc_info=True)
 
     @asynccontextmanager
     async def _session(self):
         """Yield a connected transport following the connection mode.
 
         STANDARD (and a LIVE_CLOUD quiet window): open a fresh session and close
-        it on exit — every poll/write reconnects. LIVE: connect once and reuse
-        the link across polls and writes, but drop it on any error so the next
-        call cleanly reconnects. Callers hold ``_link_lock`` around this.
+        it on exit — every poll/write reconnects. LIVE or a transport that
+        requires a persistent session: connect once and reuse the link across
+        polls and writes, but drop it on any error so the next call reconnects.
+        Callers hold ``_link_lock`` around this.
         """
         if not self._hold_link():
             async with self._transport_factory() as transport:

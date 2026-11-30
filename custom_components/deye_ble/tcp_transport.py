@@ -5,10 +5,9 @@ import asyncio
 import struct
 
 from . import protocol as p
+from .const import DEFAULT_PORT, DEFAULT_UNIT
 from .transport_base import DeyeTransportError
 
-DEFAULT_PORT = 502
-DEFAULT_UNIT = 1
 DEFAULT_TIMEOUT = 10.0
 MAX_READ_REGISTERS = 125
 MAX_PDU_LENGTH = 253
