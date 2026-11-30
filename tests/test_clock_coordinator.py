@@ -60,7 +60,6 @@ def _make_coordinator(transport, **kwargs):
         transport_factory=lambda: transport,
         **kwargs,
     )
-    coordinator._resolve_device = lambda: None
     return coordinator
 
 
@@ -437,7 +436,7 @@ class FakeInverter:
 
         Without this, every operation completes inside one scheduler slice, so a
         competing task can never interleave and
-        test_sync_holds_the_ble_lock_across_the_whole_sequence passes whether or
+        test_sync_holds_the_link_lock_across_the_whole_sequence passes whether or
         not the lock is held — it did exactly that until a mutation check caught
         it. The await looks like dead weight and is the only thing making that
         test capable of failing.
@@ -743,7 +742,6 @@ async def test_a_failed_attempt_gets_a_fresh_link(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False, connection_mode="live_local",
     )
-    coordinator._resolve_device = lambda: None
 
     await coordinator.async_sync_clock()
 
@@ -905,7 +903,6 @@ async def test_a_mismatched_attempt_keeps_its_link(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False, connection_mode="live_local",
     )
-    coordinator._resolve_device = lambda: None
 
     await coordinator.async_sync_clock()
 
@@ -1328,7 +1325,6 @@ async def test_a_transport_error_cannot_erase_a_known_bad_clock(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False,
     )
-    coordinator._resolve_device = lambda: None
 
     with pytest.raises(HomeAssistantError, match="LEFT WRONG"):
         await coordinator.async_sync_clock()
@@ -1444,8 +1440,8 @@ async def test_sync_clock_service_refuses_string_without_writing():
 
 
 @pytest.mark.asyncio
-async def test_sync_holds_the_ble_lock_across_the_whole_sequence(monkeypatch):
-    # _ble_lock is taken per-write elsewhere and released between calls, so a
+async def test_sync_holds_the_link_lock_across_the_whole_sequence(monkeypatch):
+    # _link_lock is taken per-write elsewhere and released between calls, so a
     # poll could otherwise land inside an open commit window — between sync-on
     # and sync-off — while the RTC registers are half-written.
     clock = VirtualClock(NOW)
@@ -1557,7 +1553,6 @@ async def test_known_wrong_survives_a_later_unverified_attempt(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False,
     )
-    coordinator._resolve_device = lambda: None
 
     with pytest.raises(HomeAssistantError, match="LEFT WRONG"):
         await coordinator.async_sync_clock()
@@ -1673,7 +1668,7 @@ async def test_a_cancelled_re_enable_does_not_race_a_poll(monkeypatch):
     """Cleanup must stay SERIALIZED, not merely eventual.
 
     An earlier fix shielded the re-enable so a cancellation could not abort it.
-    That kept the write alive but let it run outside the BLE lock — and the
+    That kept the write alive but let it run outside the link lock — and the
     logger accepts one central, so it could collide with a poll or a later sync,
     with its exception seen by nobody. A write that escapes the lock is not a
     smaller problem than one that dies; it is a less visible one.
@@ -1778,7 +1773,7 @@ async def test_fake_rejects_two_concurrent_sessions():
     """Characterises the fake's connection model, which is load-bearing.
 
     The logger accepts ONE central. Until the fake enforced that, a write
-    escaping the coordinator's BLE lock was INEXPRESSIBLE — reviewable by
+    escaping the coordinator's link lock was INEXPRESSIBLE — reviewable by
     reading the code, invisible to the suite. This pins the enforcement so it
     cannot quietly lapse.
     """
