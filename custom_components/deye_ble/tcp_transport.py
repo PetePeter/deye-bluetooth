@@ -98,11 +98,7 @@ class DeyeTcpTransport:
     async def write(self, address: int, value: int) -> None:
         if not 0 <= address <= 0xFFFF or not 0 <= value <= 0xFFFF:
             raise ValueError("write address and value must be 16-bit unsigned integers")
-        request = bytes((0x06, address >> 8, address & 0xFF, value >> 8, value & 0xFF))
-        response = await self._request(request, 0x06)
-        if response != request:
-            await self.disconnect()
-            raise DeyeTransportError(f"write echo mismatch for register 0x{address:04X}")
+        await self.write_block(address, [value])
 
     async def write_block(self, address: int, values: list[int]) -> None:
         if not 0 <= address <= 0xFFFF or not values or address + len(values) > 0x10000:

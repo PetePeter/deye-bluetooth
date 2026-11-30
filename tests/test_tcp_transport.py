@@ -86,13 +86,14 @@ async def test_exception_response_reports_modbus_exception_code(start_server):
 
 
 @pytest.mark.asyncio
-async def test_single_write_uses_fc06_and_verifies_echo(start_server):
+async def test_single_write_uses_fc16_and_verifies_acknowledgement(start_server):
     seen = []
 
     async def handle(reader, writer):
         header, pdu = await _read_request(reader)
         seen.append(pdu)
-        writer.write(_adu(int.from_bytes(header[:2], "big"), header[6], pdu))
+        reply = pdu[:5]
+        writer.write(_adu(int.from_bytes(header[:2], "big"), header[6], reply))
         await writer.drain()
         writer.close()
 
@@ -101,14 +102,14 @@ async def test_single_write_uses_fc06_and_verifies_echo(start_server):
     await transport.write(0x1234, 0xABCD)
     await transport.disconnect()
 
-    assert seen == [bytes.fromhex("061234abcd")]
+    assert seen == [bytes.fromhex("101234000102abcd")]
 
 
 @pytest.mark.asyncio
-async def test_single_write_rejects_wrong_echo(start_server):
+async def test_single_write_rejects_wrong_acknowledgement(start_server):
     async def handle(reader, writer):
         header, pdu = await _read_request(reader)
-        wrong = pdu[:3] + bytes((pdu[3] ^ 1,)) + pdu[4:]
+        wrong = pdu[:3] + b"\x00\x02"
         writer.write(_adu(int.from_bytes(header[:2], "big"), header[6], wrong))
         await writer.drain()
         writer.close()
@@ -116,6 +117,22 @@ async def test_single_write_rejects_wrong_echo(start_server):
     port = await start_server(handle)
     transport = DeyeTcpTransport("127.0.0.1", port=port, timeout=1)
     with pytest.raises(DeyeTransportError, match="echo"):
+        await transport.write(0x1234, 0xABCD)
+    await transport.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_single_write_reports_fc16_exception(start_server):
+    async def handle(reader, writer):
+        header, pdu = await _read_request(reader)
+        assert pdu[0] == 0x10
+        writer.write(_adu(int.from_bytes(header[:2], "big"), header[6], bytes((0x90, 1))))
+        await writer.drain()
+        writer.close()
+
+    port = await start_server(handle)
+    transport = DeyeTcpTransport("127.0.0.1", port=port, timeout=1)
+    with pytest.raises(DeyeTransportError, match="function 0x10, code 0x01"):
         await transport.write(0x1234, 0xABCD)
     await transport.disconnect()
 
