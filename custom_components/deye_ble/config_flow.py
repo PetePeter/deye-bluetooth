@@ -58,6 +58,7 @@ from .const import (
 )
 from . import models as r
 from .helpers import apply_profile_choice, validate_logger_sn
+from .wifi_config_flow import async_step_wifi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -109,7 +110,15 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict | None = None
     ) -> ConfigFlowResult:
-        """Handle manual user step — pick from discovered devices or abort."""
+        """Choose Bluetooth or WiFi setup."""
+        return self.async_show_menu(
+            step_id="user", menu_options=["bluetooth_pick", "wifi"]
+        )
+
+    async def async_step_bluetooth_pick(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Handle manual Bluetooth device selection."""
         if user_input is not None:
             # User selected a discovered device
             address = user_input[CONF_ADDRESS]
@@ -137,9 +146,15 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ),
         })
         return self.async_show_form(
-            step_id="user",
+            step_id="bluetooth_pick",
             data_schema=schema,
         )
+
+    async def async_step_wifi(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Configure a logger over Modbus TCP after verifying its serial."""
+        return await async_step_wifi(self, user_input, _int_range)
 
     def _create_entry(self, sn: str) -> ConfigFlowResult:
         return self.async_create_entry(

@@ -2,10 +2,32 @@
   "config": {
     "step": {
       "user": {
-        "title": "Deye BLE",
+        "title": "Deye inverter",
+        "description": "Choose how this inverter connects.",
+        "menu_options": {
+          "bluetooth_pick": "Bluetooth",
+          "wifi": "WiFi (Modbus TCP)"
+        }
+      },
+      "bluetooth_pick": {
+        "title": "Deye Bluetooth",
         "description": "Select a discovered Deye inverter.",
         "data": {
           "address": "Inverter"
+        }
+      },
+      "wifi": {
+        "title": "Deye WiFi",
+        "description": "Enable Modbus TCP on logger Link1 or Link2. See README for instructions.",
+        "data": {
+          "host": "Logger IP address",
+          "port": "Modbus TCP port",
+          "unit": "Modbus unit ID",
+          "logger_sn": "Logger serial number"
+        },
+        "data_description": {
+          "host": "Enter the logger's IP address on your local network.",
+          "logger_sn": "Enter the serial printed on the logger; it is verified against the connected device."
         }
       },
       "confirm": {
@@ -19,6 +41,12 @@
     "abort": {
       "already_configured": "This device is already configured.",
       "no_devices_found": "No Deye inverter found nearby. Make sure Bluetooth is enabled on the inverter."
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the logger. Check its IP address and Modbus TCP settings.",
+      "no_modbus_reply": "Connected to the logger, but it did not return a valid Modbus reply.",
+      "invalid_sn": "The serial number is invalid or does not match the connected logger.",
+      "invalid_host": "Enter the logger's IP address or host name."
     }
   },
   "options": {
