@@ -70,7 +70,7 @@ from .helpers import (
     time_of_day_drift_seconds,
     verify_readback,
 )
-from .transport_base import DeyeDeviceNotFound, DeyeTransport, DeyeTransportError
+from .transport_base import DeyeDeviceNotFound, DeyeTransport
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -582,6 +582,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                             await transport.handshake()
                             pre_flags = await self._read_time_sync(transport)
                             drift = await self._read_drift(transport)
+                    except DeyeDeviceNotFound:
+                        raise
                     except Exception as exc:  # noqa: BLE001 — unknown means sync
                         _LOGGER.warning(
                             "could not read the clock before deciding (%s) — "
@@ -626,6 +628,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                             ever_wrong = ever_wrong or verdict == VERIFY_WRONG
                             if verdict == VERIFY_OK:
                                 break
+                        except DeyeDeviceNotFound:
+                            raise
                         except Exception as exc:  # noqa: BLE001 — a flaky link earns a retry
                             # Caught OUTSIDE the session context, so a failed
                             # link is dropped before the next attempt.
@@ -645,6 +649,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                     # something later verified it good.
                     if ever_wrong and verdict != VERIFY_OK:
                         verdict = VERIFY_WRONG
+            except DeyeDeviceNotFound as exc:
+                raise UpdateFailed(str(exc)) from exc
             except asyncio.CancelledError:
                 cancelled = True
                 raise
@@ -776,6 +782,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                         "inverter clock corrected on extension attempt %d", extra
                     )
                     return verdict, attempts
+            except DeyeDeviceNotFound:
+                raise
             except Exception as exc:  # noqa: BLE001 — keep trying, it is still wrong
                 _LOGGER.warning("clock extension attempt %d failed: %s", extra, exc)
                 verdict = VERIFY_UNVERIFIED

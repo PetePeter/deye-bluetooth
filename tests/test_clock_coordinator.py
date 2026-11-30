@@ -595,6 +595,40 @@ def _sync_coordinator(fake, **kwargs):
     return _make_coordinator(fake, read_only=False, **kwargs)
 
 
+@pytest.mark.asyncio
+async def test_missing_device_aborts_clock_sync_without_recording_outcome():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.deye_ble.transport_base import DeyeDeviceNotFound
+
+    factory_calls = 0
+    writes = []
+
+    def missing_device_factory():
+        nonlocal factory_calls
+        factory_calls += 1
+        raise DeyeDeviceNotFound("BLE device AA:BB:CC:DD:EE:FF not found")
+
+    coordinator = coord_mod.DeyeBleCoordinator(
+        hass=None,
+        address="AA:BB:CC:DD:EE:FF",
+        transport_factory=missing_device_factory,
+        read_only=False,
+    )
+
+    async def record_write(pre_flags):
+        writes.append(pre_flags)
+
+    coordinator._write_time_sync_on = record_write
+
+    with pytest.raises(UpdateFailed, match="not found"):
+        await coordinator.async_sync_clock()
+
+    assert factory_calls == 1
+    assert writes == []
+    assert coordinator._clock_sync_state == {}
+    assert coordinator.data is None
+
+
 def _target_after(*delays: float) -> datetime:
     """The naive site time the sequence should have written, after *delays*."""
     return (NOW + timedelta(seconds=sum(delays))).replace(tzinfo=None)
