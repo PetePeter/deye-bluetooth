@@ -103,6 +103,23 @@ The **logger serial number** (e.g. `DEYE00000001`) is the BLE advertised name
 printed on the logger stick. It becomes the config entry's unique identifier and
 drives all entity unique IDs.
 
+### WiFi (Modbus TCP)
+
+To use WiFi, first enable **Modbus TCP** for **Link1** or **Link2** in the
+logger's WiBLE app. Add the integration and choose **WiFi** in the setup menu,
+then enter the logger's LAN IP address, port (`502` by default), unit ID (`1` by
+default), and logger serial number. The integration reads the serial number from
+the inverter to validate the connection.
+
+An existing Bluetooth entry can be switched in place: open its **Options**,
+choose WiFi, and enter the same connection details. This keeps the existing
+config entry and entity IDs, so automations that refer to those entities
+continue to work after the integration reloads.
+
+The logger must be reachable on the local network, and typically accepts one
+Modbus TCP client at a time. The integration's **Read Only** option still
+applies over WiFi; writes remain disabled by default.
+
 ### Inverter profile
 
 On first setup the integration reads register 0 (device type) once and stores
