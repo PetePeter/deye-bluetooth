@@ -412,5 +412,10 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
             ])),
         })
         return self.async_show_form(
-            step_id="init", data_schema=schema, errors=errors
+            step_id="init",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "mac": entry.data.get(CONF_MAC) or "Not learned"
+            },
         )

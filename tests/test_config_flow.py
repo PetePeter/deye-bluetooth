@@ -393,12 +393,17 @@ async def test_wifi_form_has_connection_fields_and_defaults():
 async def test_tcp_options_form_keeps_shared_options_and_offers_both_transports():
     entry = SimpleNamespace(
         entry_id="tcp-options-form",
-        data={CONF_TRANSPORT: TRANSPORT_TCP},
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_MAC: "68:79:c4:aa:6b:2e",
+        },
         options={},
     )
     flow = DeyeBleOptionsFlowHandler()
     flow.__dict__["_config_entry"] = entry
     result = await flow.async_step_init()
+
+    assert result["description_placeholders"]["mac"] == "68:79:c4:aa:6b:2e"
 
     field_names = {key.schema for key in result["data_schema"].schema}
     assert {
@@ -415,6 +420,7 @@ async def test_tcp_options_form_keeps_shared_options_and_offers_both_transports(
         "cloud_sync_interval",
         "cloud_window",
     } & field_names
+    assert CONF_MAC not in field_names
 
     transport_selector = next(
         selector

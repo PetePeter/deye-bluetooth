@@ -63,6 +63,7 @@
     "step": {
       "init": {
         "title": "Deye inverter options",
+        "description": "Learned logger MAC address: {mac}. This value is detected automatically and cannot be edited here.",
         "data": {
           "transport": "Transport",
           "read_only": "Read only (block every inverter write)",

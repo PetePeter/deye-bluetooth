@@ -106,11 +106,20 @@ drives all entity unique IDs.
 
 ### WiFi (Modbus TCP)
 
-To use WiFi, first enable **Modbus TCP** for **Link1** or **Link2** in the
-logger's WiBLE app. Add the integration and choose **WiFi** in the setup menu,
-then enter the logger's LAN IP address, port (`502` by default), unit ID (`1` by
-default), and logger serial number. The integration reads the serial number from
-the inverter to validate the connection.
+To use WiFi, first enable **Modbus TCP** for **Link2** in the
+logger's WiBLE app. Link2 is recommended. Enabling Modbus TCP on Link1 can stop
+the logger's cloud connection unless Link2 is set to **Deye MQTTS**. Add the
+integration and choose **WiFi** in the setup menu, then enter the logger's LAN
+IP address, port (`502` by default), unit ID (`1` by default), and logger serial
+number. The integration reads the serial number from the inverter to validate
+the connection.
+
+When the integration knows the logger's MAC address, it tracks the logger's
+DHCP address and updates the saved IP when the address changes. A static DHCP
+lease for the logger is recommended so its address remains predictable. DHCP
+discovery usually does not cross VLAN boundaries; keep the logger and Home
+Assistant on the same VLAN or configure the connection manually if discovery is
+not relayed.
 
 An existing entry can be switched between Bluetooth and WiFi in **Options**.
 To switch to WiFi, enter the logger address and Modbus settings. To switch back
@@ -119,8 +128,10 @@ the existing config entry and entity IDs, so automations that refer to those
 entities continue to work after the integration reloads.
 
 The logger must be reachable on the local network, and typically accepts one
-Modbus TCP client at a time. The integration's **Read Only** option still
-applies over WiFi; writes remain disabled by default.
+Modbus TCP client at a time. Modbus TCP has no authentication or encryption:
+anyone who can reach the logger on the LAN can read registers and send writes.
+The integration's **Read Only** option blocks writes from this integration by
+default; it does not restrict other clients or secure the logger's Modbus port.
 
 ### Inverter profile
 
