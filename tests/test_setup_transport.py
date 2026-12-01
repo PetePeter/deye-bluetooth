@@ -7,15 +7,24 @@ import pytest
 
 pytest.importorskip("homeassistant")
 
-from custom_components.deye_ble import _build_transport_factory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+
+from custom_components.deye_ble import _build_transport_factory, _register_network_mac
 from custom_components.deye_ble.const import (
     CONF_ADDRESS,
     CONF_HOST,
+    CONF_LOGGER_SN,
+    CONF_MAC,
     CONF_PORT,
     CONF_TRANSPORT,
     CONF_UNIT,
+    DOMAIN,
+    TRANSPORT_BLE,
     TRANSPORT_TCP,
 )
+
+LOGGER_SN = "D25618391540"
 
 
 def test_legacy_entry_defaults_to_ble_factory(monkeypatch):
@@ -64,3 +73,50 @@ def test_unknown_transport_is_rejected():
 
     with pytest.raises(ValueError, match="unsupported Deye transport"):
         _build_transport_factory(object(), entry, {})
+
+
+@pytest.mark.asyncio
+async def test_register_network_mac_skips_ble_entry_without_mac(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    entry = SimpleNamespace(
+        entry_id="ble-entry",
+        domain=DOMAIN,
+        title=LOGGER_SN,
+        data={CONF_TRANSPORT: TRANSPORT_BLE, CONF_LOGGER_SN: LOGGER_SN},
+    )
+    hass.config_entries = SimpleNamespace(async_get_entry=lambda _entry_id: entry)
+    await dr.async_get(hass).async_load()
+
+    _register_network_mac(hass, entry)
+
+    assert dr.async_get(hass).async_get_device(
+        identifiers={(DOMAIN, LOGGER_SN)}
+    ) is None
+    await hass.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_register_network_mac_adds_tcp_sta_connection(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    mac = "68:79:c4:aa:6b:2e"
+    entry = SimpleNamespace(
+        entry_id="tcp-entry",
+        domain=DOMAIN,
+        title=LOGGER_SN,
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_LOGGER_SN: LOGGER_SN,
+            CONF_MAC: mac,
+        },
+    )
+    hass.config_entries = SimpleNamespace(async_get_entry=lambda _entry_id: entry)
+    await dr.async_get(hass).async_load()
+
+    _register_network_mac(hass, entry)
+
+    device = dr.async_get(hass).async_get_device(
+        identifiers={(DOMAIN, LOGGER_SN)}
+    )
+    assert device is not None
+    assert device.connections == {(dr.CONNECTION_NETWORK_MAC, mac)}
+    await hass.async_stop()

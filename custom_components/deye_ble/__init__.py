@@ -11,6 +11,7 @@ from .const import (
     CONF_ADDRESS,
     CONF_HOST,
     CONF_LOGGER_SN,
+    CONF_MAC,
     CONF_PORT,
     CONF_PROFILE,
     CONF_TRANSPORT,
@@ -76,6 +77,21 @@ def _build_transport_factory(hass, entry, console_uuids):
     return address, _make_ble_transport, False
 
 
+def _register_network_mac(hass, entry) -> None:
+    """Attach a TCP logger's learned STA MAC to its existing HA device."""
+    if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) != TRANSPORT_TCP:
+        return
+    if not (mac := entry.data.get(CONF_MAC)):
+        return
+    from homeassistant.helpers import device_registry as dr
+
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.data[CONF_LOGGER_SN])},
+        connections={(dr.CONNECTION_NETWORK_MAC, mac)},
+    )
+
+
 async def async_setup_entry(hass, entry) -> bool:
     """Set up Deye BLE from a config entry."""
     from homeassistant.config_entries import ConfigEntry  # noqa: F811
@@ -122,6 +138,7 @@ async def async_setup_entry(hass, entry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    _register_network_mac(hass, entry)
 
     async def _on_options_update(hass, entry):
         await coordinator.async_apply_options(entry.options)

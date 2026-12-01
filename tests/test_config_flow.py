@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.deye_ble import async_setup_entry
 from custom_components.deye_ble import coordinator as coordinator_module
+from custom_components.deye_ble import wifi_config_flow
 from custom_components.deye_ble.config_flow import (
     DeyeBleConfigFlow,
     DeyeBleOptionsFlowHandler,
@@ -21,6 +23,7 @@ from custom_components.deye_ble.const import (
     CONF_HOST,
     CONF_INVERTER_SN,
     CONF_LOGGER_SN,
+    CONF_MAC,
     CONF_PORT,
     CONF_TRANSPORT,
     CONF_UNIT,
@@ -65,8 +68,12 @@ async def _tcp_server(*, serial: str = INVERTER_SN, exception: bool = False):
 
 def _flow(existing=()):
     flow = DeyeBleConfigFlow()
+    async def async_add_executor_job(func, *args):
+        return await asyncio.to_thread(func, *args)
+
     flow.hass = SimpleNamespace(
-        config_entries=SimpleNamespace(async_entries=lambda domain: list(existing))
+        config_entries=SimpleNamespace(async_entries=lambda domain: list(existing)),
+        async_add_executor_job=async_add_executor_job,
     )
     async def set_unique_id(unique_id):
         flow.assigned_unique_id = unique_id
@@ -112,6 +119,55 @@ async def test_wifi_step_keeps_logger_identity_and_stores_inverter_serial():
         CONF_LOGGER_SN: LOGGER_SN,
         CONF_INVERTER_SN: INVERTER_SN,
     }
+
+
+@pytest.mark.asyncio
+async def test_wifi_step_stores_learned_logger_mac(monkeypatch):
+    async def lookup_mac(_hass, host):
+        assert host == "127.0.0.1"
+        return "68:79:c4:aa:6b:2e"
+
+    monkeypatch.setattr(wifi_config_flow, "lookup_mac", lookup_mac)
+    server, port = await _tcp_server()
+    async with server:
+        result = await _flow().async_step_wifi(_input(port))
+
+    assert result["data"][CONF_MAC] == "68:79:c4:aa:6b:2e"
+
+
+@pytest.mark.asyncio
+async def test_lookup_mac_reads_arp_in_executor_and_normalizes_address(monkeypatch):
+    arp = "IP address HW type Flags HW address Mask Device\n"
+    arp += "192.0.2.8 0x1 0x2 68:79:C4:AA:6B:2E * eth0\n"
+    jobs = []
+
+    def read_text(_path, *, encoding):
+        assert encoding == "utf-8"
+        return arp
+
+    async def add_executor_job(func):
+        jobs.append(func)
+        return func()
+
+    monkeypatch.setattr(wifi_config_flow.Path, "read_text", read_text)
+    hass = SimpleNamespace(async_add_executor_job=add_executor_job)
+
+    assert await wifi_config_flow.lookup_mac(hass, "192.0.2.8") == "68:79:c4:aa:6b:2e"
+    assert len(jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_lookup_mac_returns_none_when_arp_file_is_unavailable(monkeypatch):
+    def read_text(_path, *, encoding):
+        raise OSError("unavailable")
+
+    async def add_executor_job(func):
+        return func()
+
+    monkeypatch.setattr(wifi_config_flow.Path, "read_text", read_text)
+    hass = SimpleNamespace(async_add_executor_job=add_executor_job)
+
+    assert await wifi_config_flow.lookup_mac(hass, "192.0.2.8") is None
 
 
 @pytest.mark.asyncio
@@ -269,8 +325,15 @@ async def test_ble_to_tcp_switch_rejects_known_different_inverter():
 async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloads_tcp(
     monkeypatch, tmp_path
 ):
+    async def lookup_mac(_hass, host):
+        assert host == "127.0.0.1"
+        return "68:79:c4:aa:6b:2e"
+
+    monkeypatch.setattr(wifi_config_flow, "lookup_mac", lookup_mac)
     entry = SimpleNamespace(
         entry_id="stable-entry-id",
+        domain=DOMAIN,
+        title=LOGGER_SN,
         unique_id="aa:bb:cc:dd:ee:ff",
         data={CONF_ADDRESS: "aa:bb:cc:dd:ee:ff", CONF_LOGGER_SN: LOGGER_SN},
         options={},
@@ -281,6 +344,9 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
     reloads = []
 
     class ConfigEntries:
+        def async_get_entry(self, entry_id):
+            return entry if entry_id == entry.entry_id else None
+
         def async_update_entry(self, target, *, data=None, options=None):
             if data is not None:
                 target.data = data
@@ -303,6 +369,14 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
 
     registry = er.async_get(hass)
     await registry.async_load()
+    devices = dr.async_get(hass)
+    await devices.async_load()
+    device_before = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, LOGGER_SN)},
+        manufacturer="Deye",
+        model=LOGGER_SN,
+    )
     unique_ids = [f"{LOGGER_SN}_battery_soc", f"{LOGGER_SN}_solar_power"]
     before = [
         registry.async_get_or_create(
@@ -364,9 +438,16 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
     assert entry.data[CONF_LOGGER_SN] == LOGGER_SN
     assert entry.data[CONF_INVERTER_SN] == INVERTER_SN
     assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
+    assert entry.data[CONF_MAC] == "68:79:c4:aa:6b:2e"
     assert reloads == ["stable-entry-id"]
     assert after == before
     assert after_entities == before_entities
+    device = devices.async_get_device(
+        identifiers={(DOMAIN, LOGGER_SN)}
+    )
+    assert device is not None
+    assert device.id == device_before.id
+    assert device.connections == {(dr.CONNECTION_NETWORK_MAC, "68:79:c4:aa:6b:2e")}
 
     transport = coordinator.transport_factory()
     assert (coordinator.address, transport._host, transport._port, transport._unit,
@@ -387,6 +468,7 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
             CONF_UNIT: DEFAULT_UNIT,
             CONF_LOGGER_SN: LOGGER_SN,
             CONF_INVERTER_SN: INVERTER_SN,
+            CONF_MAC: "68:79:c4:aa:6b:2e",
         },
         options={"read_only": True},
         pref_disable_new_entities=False,
@@ -405,7 +487,13 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
 
     flow = DeyeBleOptionsFlowHandler()
     flow.__dict__["_config_entry"] = entry
-    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    async def async_add_executor_job(func, *args):
+        return await asyncio.to_thread(func, *args)
+
+    flow.hass = SimpleNamespace(
+        config_entries=ConfigEntries(),
+        async_add_executor_job=async_add_executor_job,
+    )
     flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
     initial = await flow.async_step_init()
     pending = await flow.async_step_init({
@@ -434,6 +522,7 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
     assert result["type"] == "create_entry"
     assert entry.data[CONF_HOST] == "127.0.0.1"
     assert entry.data[CONF_PORT] == port
+    assert entry.data[CONF_MAC] == "68:79:c4:aa:6b:2e"
     assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
     assert entry.data[CONF_LOGGER_SN] == LOGGER_SN
     assert entry.data[CONF_INVERTER_SN] == INVERTER_SN

@@ -1,7 +1,10 @@
 """WiFi setup validation for the Deye config flow."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import voluptuous as vol
+from homeassistant.helpers.device_registry import format_mac
 
 from . import codec
 from .const import (
@@ -9,6 +12,7 @@ from .const import (
     CONF_HOST,
     CONF_INVERTER_SN,
     CONF_LOGGER_SN,
+    CONF_MAC,
     CONF_PORT,
     CONF_PROFILE,
     CONF_TRANSPORT,
@@ -19,7 +23,7 @@ from .const import (
     PROFILE_AUTO,
     TRANSPORT_TCP,
 )
-from .helpers import apply_profile_choice, validate_logger_sn
+from .helpers import apply_profile_choice, parse_proc_arp, validate_logger_sn
 from .tcp_transport import DeyeTcpTransport
 from .transport_base import DeyeTransportError
 
@@ -30,6 +34,22 @@ class TcpConfigError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+async def lookup_mac(hass, ip: str) -> str | None:
+    """Best-effort lookup of an IPv4 address in Home Assistant's ARP table."""
+    try:
+        text = await hass.async_add_executor_job(
+            lambda: Path("/proc/net/arp").read_text(encoding="utf-8")
+        )
+    except OSError:
+        return None
+    if (mac := parse_proc_arp(text, ip)) is None:
+        return None
+    try:
+        return format_mac(mac)
+    except ValueError:
+        return None
 
 
 async def async_validate_tcp_inverter(
@@ -101,16 +121,20 @@ async def async_step_wifi(flow, user_input, int_range):
                     return flow.async_abort(reason="already_configured")
                 await flow.async_set_unique_id(logger_sn)
                 flow._abort_if_unique_id_configured()
+                mac = await lookup_mac(flow.hass, host)
+                data = {
+                    CONF_TRANSPORT: TRANSPORT_TCP,
+                    CONF_HOST: host,
+                    CONF_PORT: port,
+                    CONF_UNIT: unit,
+                    CONF_LOGGER_SN: logger_sn,
+                    CONF_INVERTER_SN: inverter_sn,
+                }
+                if mac is not None:
+                    data[CONF_MAC] = mac
                 return flow.async_create_entry(
                     title=logger_sn,
-                    data={
-                        CONF_TRANSPORT: TRANSPORT_TCP,
-                        CONF_HOST: host,
-                        CONF_PORT: port,
-                        CONF_UNIT: unit,
-                        CONF_LOGGER_SN: logger_sn,
-                        CONF_INVERTER_SN: inverter_sn,
-                    },
+                    data=data,
                 )
 
     schema = vol.Schema({
@@ -127,10 +151,11 @@ async def async_step_tcp_options(flow, user_input, int_range):
     entry = flow.config_entry
     errors: dict[str, str] = {}
     if user_input is not None:
+        host = user_input[CONF_HOST].strip()
         expected_inverter_sn = _known_inverter_sn(flow)
         try:
             inverter_sn = await async_validate_tcp_inverter(
-                user_input[CONF_HOST],
+                host,
                 user_input[CONF_PORT],
                 user_input[CONF_UNIT],
                 expected_inverter_sn,
@@ -138,18 +163,21 @@ async def async_step_tcp_options(flow, user_input, int_range):
         except TcpConfigError as exc:
             errors[CONF_HOST if exc.code == "invalid_host" else "base"] = exc.code
         else:
+            mac = await lookup_mac(flow.hass, host)
             new_data = {
                 key: value for key, value in entry.data.items()
                 if key != CONF_ADDRESS
             }
             new_data.update({
                 CONF_TRANSPORT: TRANSPORT_TCP,
-                CONF_HOST: user_input[CONF_HOST].strip(),
+                CONF_HOST: host,
                 CONF_PORT: user_input[CONF_PORT],
                 CONF_UNIT: user_input[CONF_UNIT],
                 CONF_LOGGER_SN: entry.data[CONF_LOGGER_SN],
                 CONF_INVERTER_SN: inverter_sn,
             })
+            if mac is not None:
+                new_data[CONF_MAC] = mac
 
             pending_options = getattr(flow, "_pending_options", None)
             options = dict(entry.options)

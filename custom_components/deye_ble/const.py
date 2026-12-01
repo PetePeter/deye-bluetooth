@@ -4,6 +4,7 @@ from __future__ import annotations
 DOMAIN = "deye_ble"
 
 CONF_LOGGER_SN = "logger_sn"
+CONF_MAC = "mac"
 CONF_INVERTER_SN = "inverter_sn"
 CONF_ADDRESS = "address"
 CONF_TRANSPORT = "transport"

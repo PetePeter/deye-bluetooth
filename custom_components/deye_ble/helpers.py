@@ -272,6 +272,22 @@ def validate_logger_sn(sn: str) -> str:
     return sn
 
 
+def parse_proc_arp(text: str, ip: str) -> str | None:
+    """Return a complete ARP MAC for *ip*, ignoring incomplete proc rows."""
+    for line in text.splitlines():
+        columns = line.split()
+        if len(columns) < 6 or columns[0] != ip:
+            continue
+        try:
+            flags = int(columns[2], 16)
+        except ValueError:
+            continue
+        mac = columns[3].lower()
+        if flags and mac != "00:00:00:00:00:00":
+            return mac
+    return None
+
+
 # --- Control register ↔ entity key mapping --------------------------------
 
 def register_to_key(reg: int) -> str | None:
