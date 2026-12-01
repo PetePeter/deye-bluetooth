@@ -92,6 +92,21 @@ def _register_network_mac(hass, entry) -> None:
     )
 
 
+async def _learn_network_mac(hass, entry) -> None:
+    """Learn and persist a missing TCP logger MAC after its first poll."""
+    if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) != TRANSPORT_TCP:
+        return
+    if CONF_MAC in entry.data:
+        return
+
+    from .wifi_config_flow import lookup_mac
+
+    if mac := await lookup_mac(hass, entry.data[CONF_HOST]):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MAC: mac}
+        )
+
+
 async def async_setup_entry(hass, entry) -> bool:
     """Set up Deye BLE from a config entry."""
     from homeassistant.config_entries import ConfigEntry  # noqa: F811
@@ -136,6 +151,8 @@ async def async_setup_entry(hass, entry) -> bool:
         )
 
     await coordinator.async_config_entry_first_refresh()
+
+    await _learn_network_mac(hass, entry)
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     _register_network_mac(hass, entry)

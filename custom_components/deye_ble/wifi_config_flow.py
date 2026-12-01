@@ -53,14 +53,21 @@ async def lookup_mac(hass, ip: str) -> str | None:
 
 
 async def async_validate_tcp_inverter(
-    host: str, port: int, unit: int, expected_inverter_sn: str | None = None
+    host: str,
+    port: int,
+    unit: int,
+    expected_inverter_sn: str | None = None,
+    timeout: float | None = None,
 ) -> str:
     """Read a valid inverter serial and optionally match a known inverter."""
     host = host.strip()
     if not host:
         raise TcpConfigError("invalid_host")
 
-    transport = DeyeTcpTransport(host, port=port, unit=unit)
+    transport_args = {"port": port, "unit": unit}
+    if timeout is not None:
+        transport_args["timeout"] = timeout
+    transport = DeyeTcpTransport(host, **transport_args)
     try:
         await transport.connect()
     except DeyeTransportError as exc:
@@ -83,6 +90,30 @@ async def async_validate_tcp_inverter(
     except ValueError as exc:
         raise TcpConfigError("invalid_sn") from exc
     return inverter_sn
+
+
+async def async_create_tcp_entry(
+    flow, logger_sn: str, host: str, port: int, unit: int, inverter_sn: str, mac: str | None = None
+):
+    """Create a TCP entry after checking its logger identity is unused."""
+    if any(
+        entry.data.get(CONF_LOGGER_SN) == logger_sn
+        for entry in flow.hass.config_entries.async_entries(DOMAIN)
+    ):
+        return flow.async_abort(reason="already_configured")
+    await flow.async_set_unique_id(logger_sn)
+    flow._abort_if_unique_id_configured()
+    data = {
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_HOST: host,
+        CONF_PORT: port,
+        CONF_UNIT: unit,
+        CONF_LOGGER_SN: logger_sn,
+        CONF_INVERTER_SN: inverter_sn,
+    }
+    if mac is not None:
+        data[CONF_MAC] = mac
+    return flow.async_create_entry(title=logger_sn, data=data)
 
 
 def _known_inverter_sn(flow) -> str | None:
@@ -114,27 +145,9 @@ async def async_step_wifi(flow, user_input, int_range):
             except TcpConfigError as exc:
                 errors[CONF_HOST if exc.code == "invalid_host" else "base"] = exc.code
             else:
-                if any(
-                    entry.data.get(CONF_LOGGER_SN) == logger_sn
-                    for entry in flow.hass.config_entries.async_entries(DOMAIN)
-                ):
-                    return flow.async_abort(reason="already_configured")
-                await flow.async_set_unique_id(logger_sn)
-                flow._abort_if_unique_id_configured()
                 mac = await lookup_mac(flow.hass, host)
-                data = {
-                    CONF_TRANSPORT: TRANSPORT_TCP,
-                    CONF_HOST: host,
-                    CONF_PORT: port,
-                    CONF_UNIT: unit,
-                    CONF_LOGGER_SN: logger_sn,
-                    CONF_INVERTER_SN: inverter_sn,
-                }
-                if mac is not None:
-                    data[CONF_MAC] = mac
-                return flow.async_create_entry(
-                    title=logger_sn,
-                    data=data,
+                return await async_create_tcp_entry(
+                    flow, logger_sn, host, port, unit, inverter_sn, mac
                 )
 
     schema = vol.Schema({

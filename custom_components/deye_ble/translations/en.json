@@ -36,10 +36,18 @@
         "data": {
           "logger_sn": "Logger Serial Number"
         }
+      },
+      "dhcp_confirm": {
+        "title": "Discovered Deye logger",
+        "description": "Found a Modbus device at {name}. Enter the logger serial number printed on the unit.",
+        "data": {
+          "logger_sn": "Logger serial number"
+        }
       }
     },
     "abort": {
       "already_configured": "This device is already configured.",
+      "not_modbus": "This device did not respond to Modbus TCP.",
       "no_devices_found": "No Deye inverter found nearby. Make sure Bluetooth is enabled on the inverter."
     },
     "error": {

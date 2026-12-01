@@ -40,6 +40,13 @@ class TestManifest:
             entry.get("service_uuid") for entry in ble
         ), "bluetooth entries must include service_uuid"
 
+    def test_manifest_tracks_deye_and_registered_device_macs(self):
+        data = _load(COMPONENT / "manifest.json")
+        assert data["dhcp"] == [
+            {"macaddress": "6879C4*"},
+            {"registered_devices": True},
+        ]
+
 
 class TestServices:
     """services.yaml must describe every service the integration registers.

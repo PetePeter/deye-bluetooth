@@ -6,6 +6,7 @@ step where the user enters the logger serial number.  unique_id = logger SN.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import voluptuous as vol
 
@@ -27,19 +28,25 @@ from .const import (
     CONF_CLOUD_SYNC_INTERVAL,
     CONF_CLOUD_WINDOW,
     CONF_CONNECTION_MODE,
+    CONF_HOST,
     CONF_LIVE_INTERVAL,
     CONF_LOGGER_SN,
+    CONF_MAC,
+    CONF_PORT,
     CONF_PROFILE,
     CONF_READ_ONLY,
     CONF_REASSERT,
     CONF_SCAN_INTERVAL,
     CONF_SLOW_INTERVAL,
     CONF_TRANSPORT,
+    CONF_UNIT,
     CONNECTION_MODE_LABELS,
     DEFAULT_CLOUD_SYNC_INTERVAL,
     DEFAULT_CLOUD_WINDOW,
     DEFAULT_CONNECTION_MODE,
     DEFAULT_LIVE_INTERVAL,
+    DEFAULT_PORT,
+    DEFAULT_UNIT,
     DEFAULT_READ_ONLY,
     DEFAULT_REASSERT,
     DEFAULT_SCAN_INTERVAL,
@@ -61,7 +68,16 @@ from .const import (
 )
 from . import models as r
 from .helpers import apply_profile_choice, validate_logger_sn
-from .wifi_config_flow import async_step_tcp_options, async_step_wifi
+from .wifi_config_flow import (
+    TcpConfigError,
+    async_create_tcp_entry,
+    async_step_tcp_options,
+    async_step_wifi,
+    async_validate_tcp_inverter,
+)
+
+if TYPE_CHECKING:
+    from homeassistant.components.dhcp import DhcpServiceInfo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,6 +111,69 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered_address: str | None = None
         self._discovered_name: str | None = None
+        self._discovered_host: str | None = None
+        self._discovered_mac: str | None = None
+        self._discovered_inverter_sn: str | None = None
+
+    async def async_step_dhcp(
+        self, discovery_info: DhcpServiceInfo
+    ) -> ConfigFlowResult:
+        """Track known TCP loggers and offer unknown Modbus devices for setup."""
+        mac = format_mac(discovery_info.macaddress)
+        host = str(discovery_info.ip)
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            entry_mac = entry.data.get(CONF_MAC)
+            if not entry_mac or format_mac(entry_mac) != mac:
+                continue
+            if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) == TRANSPORT_TCP:
+                if entry.data.get(CONF_HOST) != host:
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**entry.data, CONF_HOST: host}
+                    )
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="already_configured")
+
+        try:
+            inverter_sn = await async_validate_tcp_inverter(
+                host, DEFAULT_PORT, DEFAULT_UNIT, timeout=2
+            )
+        except TcpConfigError:
+            return self.async_abort(reason="not_modbus")
+
+        self._discovered_host = host
+        self._discovered_mac = mac
+        self._discovered_inverter_sn = inverter_sn
+        self.context["title_placeholders"] = {"name": host}
+        return await self.async_step_dhcp_confirm()
+
+    async def async_step_dhcp_confirm(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Confirm a discovered logger by entering its printed serial number."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                logger_sn = validate_logger_sn(user_input[CONF_LOGGER_SN])
+            except ValueError:
+                errors[CONF_LOGGER_SN] = "invalid_logger_sn"
+            else:
+                return await async_create_tcp_entry(
+                    self,
+                    logger_sn,
+                    self._discovered_host,
+                    DEFAULT_PORT,
+                    DEFAULT_UNIT,
+                    self._discovered_inverter_sn,
+                    self._discovered_mac,
+                )
+
+        schema = vol.Schema({vol.Required(CONF_LOGGER_SN): str})
+        return self.async_show_form(
+            step_id="dhcp_confirm",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"name": self._discovered_host or "Unknown"},
+        )
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfo

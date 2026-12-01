@@ -12,6 +12,7 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.deye_ble import async_setup_entry
 from custom_components.deye_ble import coordinator as coordinator_module
+from custom_components.deye_ble import config_flow as config_flow_module
 from custom_components.deye_ble import wifi_config_flow
 from custom_components.deye_ble.config_flow import (
     DeyeBleConfigFlow,
@@ -119,6 +120,154 @@ async def test_wifi_step_keeps_logger_identity_and_stores_inverter_serial():
         CONF_LOGGER_SN: LOGGER_SN,
         CONF_INVERTER_SN: INVERTER_SN,
     }
+
+
+@pytest.mark.asyncio
+async def test_dhcp_known_tcp_logger_updates_ip_and_schedules_reload():
+    entry = SimpleNamespace(
+        entry_id="tcp-dhcp-entry",
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_HOST: "192.0.2.8",
+            CONF_MAC: "68:79:c4:aa:6b:2e",
+            CONF_LOGGER_SN: LOGGER_SN,
+        },
+    )
+    updated = []
+    reloads = []
+
+    class ConfigEntries:
+        def async_entries(self, domain):
+            assert domain == DOMAIN
+            return [entry]
+
+        def async_update_entry(self, target, *, data):
+            target.data = data
+            updated.append(data)
+
+        def async_schedule_reload(self, entry_id):
+            reloads.append(entry_id)
+
+    flow = DeyeBleConfigFlow()
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    result = await flow.async_step_dhcp(SimpleNamespace(
+        macaddress="68:79:C4:AA:6B:2E", ip="192.0.2.9"
+    ))
+
+    assert result["type"].value == "abort"
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.0.2.9"
+    assert updated == [entry.data]
+    assert reloads == [entry.entry_id]
+
+
+@pytest.mark.asyncio
+async def test_dhcp_known_tcp_logger_same_ip_aborts_without_reload():
+    entry = SimpleNamespace(entry_id="tcp", data={
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_HOST: "192.0.2.8",
+        CONF_MAC: "68:79:c4:aa:6b:2e",
+    })
+
+    class ConfigEntries:
+        def async_entries(self, _domain):
+            return [entry]
+
+        def async_update_entry(self, *_args, **_kwargs):
+            raise AssertionError("same IP must not update the entry")
+
+        def async_schedule_reload(self, *_args):
+            raise AssertionError("same IP must not reload")
+
+    flow = DeyeBleConfigFlow()
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    result = await flow.async_step_dhcp(SimpleNamespace(
+        macaddress="68:79:c4:aa:6b:2e", ip="192.0.2.8"
+    ))
+
+    assert result["reason"] == "already_configured"
+
+
+@pytest.mark.asyncio
+async def test_dhcp_ignores_ble_entries_with_matching_mac(monkeypatch):
+    entry = SimpleNamespace(entry_id="ble", data={
+        CONF_TRANSPORT: "ble",
+        CONF_HOST: "192.0.2.8",
+        CONF_MAC: "68:79:c4:aa:6b:2e",
+    })
+
+    class ConfigEntries:
+        def async_entries(self, _domain):
+            return [entry]
+
+        def async_update_entry(self, *_args, **_kwargs):
+            raise AssertionError("BLE entries must not be changed")
+
+        def async_schedule_reload(self, *_args):
+            raise AssertionError("BLE entries must not reload")
+
+    async def validate(*_args, **_kwargs):
+        raise AssertionError("known BLE MAC must not be probed")
+
+    monkeypatch.setattr(config_flow_module, "async_validate_tcp_inverter", validate)
+    flow = DeyeBleConfigFlow()
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    result = await flow.async_step_dhcp(SimpleNamespace(
+        macaddress="68:79:c4:aa:6b:2e", ip="192.0.2.9"
+    ))
+
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.0.2.8"
+
+
+@pytest.mark.asyncio
+async def test_dhcp_unknown_modbus_device_requests_logger_serial(monkeypatch):
+    calls = []
+
+    async def validate(host, port, unit, *, timeout):
+        calls.append((host, port, unit, timeout))
+        return INVERTER_SN
+
+    monkeypatch.setattr(config_flow_module, "async_validate_tcp_inverter", validate)
+    flow = _flow()
+    flow.context = {}
+    flow.async_show_form = lambda **kwargs: {"type": "form", **kwargs}
+    result = await flow.async_step_dhcp(SimpleNamespace(
+        macaddress="68:79:c4:aa:6b:2e", ip="192.0.2.10"
+    ))
+
+    assert result["step_id"] == "dhcp_confirm"
+    assert result["description_placeholders"] == {"name": "192.0.2.10"}
+    assert calls == [("192.0.2.10", DEFAULT_PORT, DEFAULT_UNIT, 2)]
+
+    created = await flow.async_step_dhcp_confirm({CONF_LOGGER_SN: LOGGER_SN})
+    assert created["type"] == "create_entry"
+    assert created["title"] == LOGGER_SN
+    assert created["data"] == {
+        CONF_TRANSPORT: TRANSPORT_TCP,
+        CONF_HOST: "192.0.2.10",
+        CONF_PORT: DEFAULT_PORT,
+        CONF_UNIT: DEFAULT_UNIT,
+        CONF_LOGGER_SN: LOGGER_SN,
+        CONF_INVERTER_SN: INVERTER_SN,
+        CONF_MAC: "68:79:c4:aa:6b:2e",
+    }
+
+
+@pytest.mark.asyncio
+async def test_dhcp_unknown_non_modbus_device_aborts_quietly(monkeypatch):
+    async def validate(*_args, **_kwargs):
+        raise wifi_config_flow.TcpConfigError("no_modbus_reply")
+
+    monkeypatch.setattr(config_flow_module, "async_validate_tcp_inverter", validate)
+    flow = _flow()
+    flow.context = {}
+    result = await flow.async_step_dhcp(SimpleNamespace(
+        macaddress="68:79:c4:aa:6b:2e", ip="192.0.2.11"
+    ))
+
+    assert result["type"].value == "abort"
+    assert result["reason"] == "not_modbus"
 
 
 @pytest.mark.asyncio
@@ -325,8 +474,12 @@ async def test_ble_to_tcp_switch_rejects_known_different_inverter():
 async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloads_tcp(
     monkeypatch, tmp_path
 ):
+    refresh_complete = []
+    lookup_calls = []
+
     async def lookup_mac(_hass, host):
         assert host == "127.0.0.1"
+        lookup_calls.append(bool(refresh_complete))
         return "68:79:c4:aa:6b:2e"
 
     monkeypatch.setattr(wifi_config_flow, "lookup_mac", lookup_mac)
@@ -399,6 +552,10 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
     async with server:
         result = await flow.async_step_tcp(_input(port))
 
+    # Simulate a legacy TCP entry with no MAC; setup should learn it only after
+    # the first poll has succeeded.
+    entry.data.pop(CONF_MAC)
+
     class FakeCoordinator:
         def __init__(self, hass, *, address, transport_factory, profile, console_uuids, persistent_transport):
             self.address = address
@@ -409,7 +566,7 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
             return None
 
         async def async_config_entry_first_refresh(self):
-            return None
+            refresh_complete.append(True)
 
         async def async_update_listeners(self):
             return None
@@ -439,6 +596,7 @@ async def test_ble_options_switch_in_place_preserves_registry_entities_and_reloa
     assert entry.data[CONF_INVERTER_SN] == INVERTER_SN
     assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
     assert entry.data[CONF_MAC] == "68:79:c4:aa:6b:2e"
+    assert lookup_calls == [False, True]
     assert reloads == ["stable-entry-id"]
     assert after == before
     assert after_entities == before_entities
