@@ -19,20 +19,22 @@ graph LR
         B[deye_ble<br/>integration]
         C[ha-deyecloud-bridge<br/>cloud integration]
     end
-    D[Logger Stick<br/>BLE service 0x0922]
+    D[Logger Stick<br/>BLE service 0x0922 / Modbus TCP]
     E[Inverter<br/>Modbus registers]
     F[Deye Cloud]
 
     A <-->|BLE exclusive| D
     B <-->|BLE (Modbus over AT)| D
+    B <-->|WiFi (Modbus TCP)| D
     C -->|MQTT/TLS| F
     F -->|Modbus over MQTT| D
     D ---|Modbus| E
 ```
 
-> **One BLE central at a time.** The logger stick accepts a single BLE
-> connection — the phone Deye app and this HA integration cannot both connect
-> simultaneously. Close the Deye phone app before using the BLE integration.
+> **One BLE central at a time.** With the BLE transport, the logger stick
+> accepts a single BLE connection — the phone Deye app and this HA integration
+> cannot both connect simultaneously. Close the Deye phone app before using
+> the BLE transport.
 
 Model-specific register maps, decoded points, and verified controls live under
 `custom_components/deye_ble/models/`. See
@@ -43,7 +45,7 @@ the cross-model contracts.
 
 This integration is designed to run **in parallel** with
 [`ha-deyecloud-bridge`](https://github.com/PetePeter/ha-deyecloud-bridge).
-Both report the same telemetry keys with the same scaling — the BLE device is
+Both report the same telemetry keys with the same scaling — the local device is
 registered as **"Deye Inverter (Local)"** (distinct from the cloud bridge's
 "Deye Inverter"), so entity IDs and device registry entries never collide.
 
