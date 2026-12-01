@@ -26,7 +26,7 @@ class TestManifest:
     def test_manifest_is_valid_json(self):
         data = _load(COMPONENT / "manifest.json")
         assert data["domain"] == "deye_ble"
-        assert data["name"] == "Deye Bluetooth (Local)"
+        assert data["name"] == "Deye Local (Bluetooth / WiFi)"
         assert data["codeowners"]
         assert data["config_flow"] is True
         assert data["iot_class"] == "local_polling"

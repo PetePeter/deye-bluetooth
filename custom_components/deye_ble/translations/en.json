@@ -76,7 +76,7 @@
           "profile": "Inverter type (register map)"
         },
         "data_description": {
-          "transport": "Select WiFi (Modbus TCP) to enter or edit the logger address on the next step. The entry and its entities are kept.",
+          "transport": "Select WiFi (Modbus TCP) to enter or edit the logger address, or Bluetooth to switch back when the logger is nearby. The entry and its entities are kept.",
           "profile": "Detected once at setup. Pin it here if detection picked the wrong map; Auto-detect re-reads the inverter type. Saving a change reloads the integration.",
           "read_only": "On by default. While on, every setting change and clock sync is refused with an error and the entity keeps the inverter's value.",
           "connection_mode": "Standard reconnects every poll and leaves the logger's radio free for Deye Cloud. Live holds one link and polls fast: 'with Deye Cloud' releases it for a quiet window so the cloud upload keeps working; 'local only' never does, and Deye Cloud stops updating. A held link also occupies an ESP proxy slot and blocks the phone app."
@@ -93,6 +93,7 @@
       }
     },
     "error": {
+      "ble_not_found": "The logger was not found over Bluetooth. Put it in BLE range and make sure it is advertising.",
       "cannot_connect": "Could not connect to the logger. Check its IP address and Modbus TCP settings.",
       "no_modbus_reply": "Connected to the logger, but it did not return a valid Modbus reply.",
       "invalid_sn": "The connected inverter did not return a valid serial number.",

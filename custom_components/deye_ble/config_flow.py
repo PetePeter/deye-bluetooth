@@ -89,14 +89,22 @@ SERVICE_UUID = "00000922-0000-1000-8000-00805f9b34fb"
 def _deye_devices(hass):
     """Discovered BLE devices advertising the Deye logger service UUID.
 
-    ``async_discovered_service_info``'s second positional arg is ``connectable``
+    ``async_discovered_service_info``'s ``connectable`` arg
     (a bool), NOT a service-UUID filter — so we filter on service_uuids here.
     """
     return [
         info
-        for info in async_discovered_service_info(hass)
+        for info in async_discovered_service_info(hass, connectable=True)
         if SERVICE_UUID in info.service_uuids
     ]
+
+
+def _deye_device_for_logger(hass, logger_sn: str):
+    """Return the in-range Deye BLE device advertising this logger serial."""
+    return next(
+        (info for info in _deye_devices(hass) if info.name == logger_sn),
+        None,
+    )
 
 
 class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -307,9 +315,35 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
         """Configure or update Modbus TCP on the existing entry."""
         return await async_step_tcp_options(self, user_input, _int_range)
 
+    async def _async_switch_tcp_to_ble(self, user_input: dict) -> ConfigFlowResult | None:
+        """Switch this TCP entry to its nearby Bluetooth logger in place."""
+        entry = self.config_entry
+        ble_device = _deye_device_for_logger(
+            self.hass, entry.data[CONF_LOGGER_SN]
+        )
+        if ble_device is None:
+            return None
+
+        new_data = {
+            key: value
+            for key, value in entry.data.items()
+            if key not in {CONF_ADDRESS, CONF_HOST, CONF_PORT, CONF_UNIT}
+        }
+        new_data.update({
+            CONF_TRANSPORT: TRANSPORT_BLE,
+            CONF_ADDRESS: ble_device.address,
+        })
+        choice = user_input.pop(CONF_PROFILE)
+        if (profile_data := apply_profile_choice(new_data, choice)) is not None:
+            new_data = profile_data
+        self.hass.config_entries.async_update_entry(entry, data=new_data)
+        self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_create_entry(data={**entry.options, **user_input})
+
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         entry = self.config_entry
         current_transport = entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE)
+        errors: dict[str, str] = {}
 
         if user_input is not None:
             transport = user_input.pop(CONF_TRANSPORT, current_transport)
@@ -317,26 +351,29 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
                 self._pending_options = user_input
                 return await self.async_step_tcp()
 
-            # The profile lives in entry.data (it picks the register map), not options.
-            choice = user_input.pop(CONF_PROFILE)
-            if (new_data := apply_profile_choice(entry.data, choice)) is not None:
-                self.hass.config_entries.async_update_entry(entry, data=new_data)
-                self.hass.config_entries.async_schedule_reload(entry.entry_id)
-            return self.async_create_entry(data={**entry.options, **user_input})
+            if current_transport == TRANSPORT_TCP:
+                if transport == TRANSPORT_BLE:
+                    if result := await self._async_switch_tcp_to_ble(user_input):
+                        return result
+                    errors["base"] = "ble_not_found"
+            else:
+                # The profile lives in entry.data (it picks the register map), not options.
+                choice = user_input.pop(CONF_PROFILE)
+                if (new_data := apply_profile_choice(entry.data, choice)) is not None:
+                    self.hass.config_entries.async_update_entry(entry, data=new_data)
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_create_entry(data={**entry.options, **user_input})
 
         current = entry.options
 
         def opt(key, default):
             return vol.Required(key, default=current.get(key, default))
 
-        tcp = current_transport == TRANSPORT_TCP
         schema = vol.Schema({
             opt(CONF_TRANSPORT, current_transport): SelectSelector(
                 SelectSelectorConfig(options=[
-                    SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)")
-                ] if tcp else [
                     SelectOptionDict(value=TRANSPORT_BLE, label="Bluetooth (BLE)"),
-                    SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)"),
+                    SelectOptionDict(value=TRANSPORT_TCP, label="WiFi (Modbus TCP)")
                 ])
             ),
             opt(CONF_READ_ONLY, DEFAULT_READ_ONLY): bool,
@@ -356,7 +393,7 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
                 opt(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW): _int_range(
                     MIN_CLOUD_WINDOW, MAX_CLOUD_WINDOW
                 ),
-            } if not tcp else {}),
+            } if current_transport != TRANSPORT_TCP else {}),
             opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL): _int_range(
                 MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL
             ),
@@ -374,4 +411,6 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
                 ),
             ])),
         })
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors
+        )

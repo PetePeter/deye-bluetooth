@@ -165,7 +165,7 @@ CLOCK_SYNC_ATTEMPTS = 3
 # own elapsed time and BLE latency; far too tight to admit a corrupted field.
 CLOCK_SYNC_TOLERANCE = 90
 
-DEVICE_NAME = "Deye Inverter (BLE)"  # coexistence with deyecloud "Deye Inverter"
+DEVICE_NAME = "Deye Inverter (Local)"  # distinct from deyecloud "Deye Inverter"
 
 # Re-export for convenience
 from .models import WORK_MODE_LABELS  # noqa: F401

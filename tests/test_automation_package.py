@@ -27,14 +27,19 @@ PACKAGE = pathlib.Path(__file__).resolve().parents[1] / "deploy" / "deye_clock.y
 RAW = PACKAGE.read_text(encoding="utf-8")
 AUTOMATION = yaml.safe_load(RAW)["automation"][0]
 
-# Mirrors homeassistant.util.slugify closely enough for these names: lowercase,
+# Existing entity IDs deliberately retain their original BLE prefix even though
+# the device registry display name now describes both transports.
+_ENTITY_ID_PREFIX = "deye_inverter_ble"
+
+
+# Mirrors homeassistant.util.slugify closely enough for entity names: lowercase,
 # runs of non-alphanumerics collapse to a single underscore, ends trimmed.
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
 def _entity_id(domain: str, entity_name: str) -> str:
-    return f"{domain}.{_slug(const.DEVICE_NAME)}_{_slug(entity_name)}"
+    return f"{domain}.{_ENTITY_ID_PREFIX}_{_slug(entity_name)}"
 
 
 class _Entry:

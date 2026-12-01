@@ -1,11 +1,12 @@
-# Deye Bluetooth (Local) — Home Assistant Integration
+# Deye Local (Bluetooth / WiFi) — Home Assistant Integration
 
-Local monitoring and control of Deye inverters over **Bluetooth Low Energy**, with
-**no cloud dependency**. Supports three-phase hybrid inverters, single-phase LV
+Local monitoring and control of Deye inverters over **Bluetooth Low Energy** or
+**WiFi (Modbus TCP)**, with **no cloud dependency**. Supports three-phase hybrid
+inverters, single-phase LV
 hybrid inverters (SUN-xK-SG0xLP1), and **three-phase on-grid string inverters**
 (SUN-xK-G0x, Modbus V118). This integration reads all telemetry and writes all
-supported controls directly to the inverter's logger stick via BLE, using the same
-Modbus registers as the Deye Cloud.
+supported controls directly to the inverter through its logger stick, using the
+same Modbus registers as the Deye Cloud.
 
 ## Architecture
 
@@ -43,7 +44,7 @@ the cross-model contracts.
 This integration is designed to run **in parallel** with
 [`ha-deyecloud-bridge`](https://github.com/PetePeter/ha-deyecloud-bridge).
 Both report the same telemetry keys with the same scaling — the BLE device is
-registered as **"Deye Inverter (BLE)"** (distinct from the cloud bridge's
+registered as **"Deye Inverter (Local)"** (distinct from the cloud bridge's
 "Deye Inverter"), so entity IDs and device registry entries never collide.
 
 Use the
@@ -60,7 +61,7 @@ running and untouched.
 2. Download the integration through HACS.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for
-   **Deye Bluetooth (Local)**.
+   **Deye Local (Bluetooth / WiFi)**.
 
 ## Deployment & updating
 
@@ -80,7 +81,7 @@ flowchart LR
 To roll out a change to an installed instance:
 
 1. `git push` to `master` (done by the maintainer).
-2. On the HA box: **HACS → Deye Bluetooth (Local) → ⋮ → Redownload** and pick
+2. On the HA box: **HACS → Deye Local (Bluetooth / WiFi) → ⋮ → Redownload** and pick
    the `master` branch.
 3. **Restart Home Assistant** (Settings → System → Restart) — Python
    integrations are only reloaded on restart.
@@ -92,7 +93,7 @@ To roll out a change to an installed instance:
 
 ## Configuration
 
-The config flow supports two paths:
+The config flow supports Bluetooth and WiFi paths:
 
 | Path | Description |
 |------|-------------|
@@ -111,10 +112,11 @@ then enter the logger's LAN IP address, port (`502` by default), unit ID (`1` by
 default), and logger serial number. The integration reads the serial number from
 the inverter to validate the connection.
 
-An existing Bluetooth entry can be switched in place: open its **Options**,
-choose WiFi, and enter the same connection details. This keeps the existing
-config entry and entity IDs, so automations that refer to those entities
-continue to work after the integration reloads.
+An existing entry can be switched between Bluetooth and WiFi in **Options**.
+To switch to WiFi, enter the logger address and Modbus settings. To switch back
+to Bluetooth, keep the logger in BLE range and advertising. Both switches keep
+the existing config entry and entity IDs, so automations that refer to those
+entities continue to work after the integration reloads.
 
 The logger must be reachable on the local network, and typically accepts one
 Modbus TCP client at a time. The integration's **Read Only** option still
@@ -137,7 +139,7 @@ have no battery or TOU hardware and operate in telemetry-only monitoring mode.
 
 ### Options
 
-After setup, **Settings → Devices & Services → Deye Bluetooth (Local) → Options**
+After setup, **Settings → Devices & Services → Deye Local (Bluetooth / WiFi) → Options**
 (the same settings are also CONFIG entities on the device page):
 
 | Option | Default | Description |

@@ -1,6 +1,6 @@
 {
   "domain": "deye_ble",
-  "name": "Deye Bluetooth (Local)",
+  "name": "Deye Local (Bluetooth / WiFi)",
   "bluetooth": [{ "service_uuid": "00000922-0000-1000-8000-00805f9b34fb" }],
   "dhcp": [{ "macaddress": "6879C4*" }, { "registered_devices": true }],
   "codeowners": ["@PetePeter"],

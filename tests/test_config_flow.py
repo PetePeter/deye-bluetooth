@@ -36,6 +36,7 @@ from custom_components.deye_ble.const import (
     DEFAULT_PORT,
     DEFAULT_UNIT,
     DOMAIN,
+    TRANSPORT_BLE,
     TRANSPORT_TCP,
 )
 
@@ -389,7 +390,7 @@ async def test_wifi_form_has_connection_fields_and_defaults():
 
 
 @pytest.mark.asyncio
-async def test_tcp_options_form_keeps_shared_options_and_only_offers_wifi():
+async def test_tcp_options_form_keeps_shared_options_and_offers_both_transports():
     entry = SimpleNamespace(
         entry_id="tcp-options-form",
         data={CONF_TRANSPORT: TRANSPORT_TCP},
@@ -421,8 +422,136 @@ async def test_tcp_options_form_keeps_shared_options_and_only_offers_wifi():
         if key.schema == CONF_TRANSPORT
     )
     assert [option["value"] for option in transport_selector.config["options"]] == [
-        TRANSPORT_TCP
+        TRANSPORT_BLE,
+        TRANSPORT_TCP,
     ]
+
+
+@pytest.mark.asyncio
+async def test_tcp_to_ble_switch_uses_discovered_logger_and_preserves_entry(monkeypatch):
+    from custom_components.deye_ble import config_flow as config_flow_module
+
+    logger_mac = "68:79:c4:aa:6b:2e"
+    ble_mac = "68:79:c4:aa:6b:2f"
+    entry = SimpleNamespace(
+        entry_id="existing-entry",
+        unique_id=LOGGER_SN,
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_HOST: "192.0.2.8",
+            CONF_PORT: DEFAULT_PORT,
+            CONF_UNIT: DEFAULT_UNIT,
+            CONF_LOGGER_SN: LOGGER_SN,
+            CONF_INVERTER_SN: INVERTER_SN,
+            CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+            CONF_MAC: logger_mac,
+        },
+        options={"read_only": True, "connection_mode": "standard"},
+    )
+    reloads = []
+    updates = []
+
+    class ConfigEntries:
+        def async_update_entry(self, target, *, data=None, options=None):
+            if data is not None:
+                target.data = data
+                updates.append(data)
+            if options is not None:
+                target.options = options
+
+        def async_schedule_reload(self, entry_id):
+            reloads.append(entry_id)
+
+    discovered = SimpleNamespace(
+        address=ble_mac,
+        name=LOGGER_SN,
+        service_uuids=[config_flow_module.SERVICE_UUID],
+    )
+    calls = []
+
+    def discovered_info(hass, *, connectable):
+        calls.append(connectable)
+        return [discovered]
+
+    monkeypatch.setattr(
+        config_flow_module, "async_discovered_service_info", discovered_info
+    )
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
+
+    result = await flow.async_step_init({
+        CONF_TRANSPORT: TRANSPORT_BLE,
+        CONF_READ_ONLY: False,
+        CONF_SCAN_INTERVAL: 45,
+        CONF_SLOW_INTERVAL: 360,
+        CONF_REASSERT: True,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+    })
+
+    assert result == {
+        "type": "create_entry",
+        "data": {
+            "read_only": False,
+            "connection_mode": "standard",
+            CONF_SCAN_INTERVAL: 45,
+            CONF_SLOW_INTERVAL: 360,
+            CONF_REASSERT: True,
+        },
+    }
+    assert entry.entry_id == "existing-entry"
+    assert entry.unique_id == LOGGER_SN
+    assert entry.data == {
+        CONF_TRANSPORT: TRANSPORT_BLE,
+        CONF_LOGGER_SN: LOGGER_SN,
+        CONF_INVERTER_SN: INVERTER_SN,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+        CONF_MAC: logger_mac,
+        CONF_ADDRESS: ble_mac,
+    }
+    assert updates == [entry.data]
+    assert reloads == [entry.entry_id]
+    assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_tcp_to_ble_switch_shows_help_when_logger_is_not_discovered(monkeypatch):
+    from custom_components.deye_ble import config_flow as config_flow_module
+
+    entry = SimpleNamespace(
+        entry_id="tcp-entry",
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_HOST: "192.0.2.8",
+            CONF_LOGGER_SN: LOGGER_SN,
+            CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+        },
+        options={},
+    )
+
+    class ConfigEntries:
+        def async_update_entry(self, *_args, **_kwargs):
+            raise AssertionError("missing BLE device must not update the entry")
+
+        def async_schedule_reload(self, *_args):
+            raise AssertionError("missing BLE device must not reload")
+
+    monkeypatch.setattr(
+        config_flow_module, "async_discovered_service_info", lambda *_args, **_kwargs: []
+    )
+    flow = DeyeBleOptionsFlowHandler()
+    flow.__dict__["_config_entry"] = entry
+    flow.hass = SimpleNamespace(config_entries=ConfigEntries())
+    flow.async_show_form = lambda **kwargs: {"type": "form", **kwargs}
+    result = await flow.async_step_init({
+        CONF_TRANSPORT: TRANSPORT_BLE,
+        CONF_PROFILE: register_models.PROFILE_THREE_PHASE,
+    })
+
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "ble_not_found"}
+    assert entry.data[CONF_TRANSPORT] == TRANSPORT_TCP
 
 
 @pytest.mark.asyncio

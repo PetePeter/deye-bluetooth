@@ -1,4 +1,4 @@
-"""Deye Bluetooth (Local) integration.
+"""Deye Local (Bluetooth / WiFi) integration.
 
 HA imports are deferred to function bodies so that the package can be imported
 without homeassistant installed (unit tests for protocol/registers/coordinator).

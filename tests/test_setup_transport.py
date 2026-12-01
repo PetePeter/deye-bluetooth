@@ -9,6 +9,7 @@ pytest.importorskip("homeassistant")
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.deye_ble import (
     _build_transport_factory,
@@ -23,6 +24,7 @@ from custom_components.deye_ble.const import (
     CONF_PORT,
     CONF_TRANSPORT,
     CONF_UNIT,
+    DEVICE_NAME,
     DOMAIN,
     TRANSPORT_BLE,
     TRANSPORT_TCP,
@@ -131,6 +133,55 @@ async def test_register_network_mac_skips_ble_entry_without_mac(tmp_path):
     assert dr.async_get(hass).async_get_device(
         identifiers={(DOMAIN, LOGGER_SN)}
     ) is None
+    await hass.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_device_name_change_preserves_registered_entity_ids(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    await devices.async_load()
+    await entities.async_load()
+    entry = SimpleNamespace(
+        entry_id="name-stability-entry",
+        domain=DOMAIN,
+        pref_disable_new_entities=False,
+    )
+    hass.config_entries = SimpleNamespace(
+        async_get_entry=lambda entry_id: entry if entry_id == entry.entry_id else None
+    )
+    identifiers = {(DOMAIN, LOGGER_SN)}
+    old_device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers=identifiers,
+        name="Deye Inverter (BLE)",
+    )
+    assert DEVICE_NAME == "Deye Inverter (Local)"
+    old_entity = entities.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{LOGGER_SN}_battery_soc",
+        suggested_object_id="deye_inverter_ble_battery_soc",
+        config_entry=entry,
+    )
+
+    renamed_device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers=identifiers,
+        name=DEVICE_NAME,
+    )
+    renamed_entity = entities.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{LOGGER_SN}_battery_soc",
+        suggested_object_id="deye_inverter_local_battery_soc",
+        config_entry=entry,
+    )
+
+    assert renamed_device.id == old_device.id
+    assert renamed_device.name == DEVICE_NAME
+    assert renamed_entity.entity_id == old_entity.entity_id
     await hass.async_stop()
 
 
