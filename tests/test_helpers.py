@@ -12,9 +12,32 @@ from custom_components.deye_ble.helpers import (
     daily_calc,
     hold_spurious_total_resets,
     infer_grid_connected,
+    parse_proc_arp,
     register_to_key,
     time_of_day_drift_seconds,
 )
+
+
+def test_parse_proc_arp_returns_complete_target_mac_from_multiple_interfaces():
+    arp = """IP address       HW type     Flags       HW address            Mask     Device
+192.0.2.5        0x1         0x0         00:00:00:00:00:00     *        eth0
+198.51.100.2     0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+192.0.2.5        0x1         0x2         68:79:C4:AA:6B:2E     *        wlan0
+"""
+
+    assert parse_proc_arp(arp, "192.0.2.5") == "68:79:c4:aa:6b:2e"
+
+
+@pytest.mark.parametrize("arp", [
+    "",
+    "IP address HW type Flags HW address Mask Device\n"
+    "192.0.2.5 0x1 0x0 00:00:00:00:00:00 * eth0\n",
+    "IP address HW type Flags HW address Mask Device\n"
+    "192.0.2.5 0x1 nope 68:79:c4:aa:6b:2e * eth0\n",
+])
+def test_parse_proc_arp_ignores_missing_incomplete_and_malformed_rows(arp):
+    assert parse_proc_arp(arp, "192.0.2.5") is None
+
 
 _TODAY = date(2025, 6, 15)
 

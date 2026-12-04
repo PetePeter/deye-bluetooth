@@ -57,10 +57,9 @@ def _make_coordinator(transport, **kwargs):
     coordinator = coord_mod.DeyeBleCoordinator(
         hass=None,
         address="AA:BB:CC:DD:EE:FF",
-        transport_factory=lambda _dev: transport,
+        transport_factory=lambda: transport,
         **kwargs,
     )
-    coordinator._resolve_device = lambda: None
     return coordinator
 
 
@@ -110,7 +109,7 @@ async def test_failed_clock_read_keeps_previous_snapshot(monkeypatch):
     coordinator = _make_coordinator(FakeTransport(_frames_with_clock()))
     await _poll(coordinator)
 
-    coordinator._transport_factory = lambda _dev: FakeTransport(
+    coordinator._transport_factory = lambda: FakeTransport(
         _frames_with_clock(), fail_on_block=0x003E,
     )
     _freeze_now(monkeypatch, NOW + timedelta(minutes=10))
@@ -437,7 +436,7 @@ class FakeInverter:
 
         Without this, every operation completes inside one scheduler slice, so a
         competing task can never interleave and
-        test_sync_holds_the_ble_lock_across_the_whole_sequence passes whether or
+        test_sync_holds_the_link_lock_across_the_whole_sequence passes whether or
         not the lock is held — it did exactly that until a mutation check caught
         it. The await looks like dead weight and is the only thing making that
         test capable of failing.
@@ -596,6 +595,40 @@ def _sync_coordinator(fake, **kwargs):
     return _make_coordinator(fake, read_only=False, **kwargs)
 
 
+@pytest.mark.asyncio
+async def test_missing_device_aborts_clock_sync_without_recording_outcome():
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.deye_ble.transport_base import DeyeDeviceNotFound
+
+    factory_calls = 0
+    writes = []
+
+    def missing_device_factory():
+        nonlocal factory_calls
+        factory_calls += 1
+        raise DeyeDeviceNotFound("BLE device AA:BB:CC:DD:EE:FF not found")
+
+    coordinator = coord_mod.DeyeBleCoordinator(
+        hass=None,
+        address="AA:BB:CC:DD:EE:FF",
+        transport_factory=missing_device_factory,
+        read_only=False,
+    )
+
+    async def record_write(pre_flags):
+        writes.append(pre_flags)
+
+    coordinator._write_time_sync_on = record_write
+
+    with pytest.raises(UpdateFailed, match="not found"):
+        await coordinator.async_sync_clock()
+
+    assert factory_calls == 1
+    assert writes == []
+    assert coordinator._clock_sync_state == {}
+    assert coordinator.data is None
+
+
 def _target_after(*delays: float) -> datetime:
     """The naive site time the sequence should have written, after *delays*."""
     return (NOW + timedelta(seconds=sum(delays))).replace(tzinfo=None)
@@ -729,7 +762,7 @@ async def test_a_failed_attempt_gets_a_fresh_link(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         # The first link fails every flag write; later ones are healthy.
         broken = not built
         fake = FakeInverter(
@@ -743,7 +776,6 @@ async def test_a_failed_attempt_gets_a_fresh_link(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False, connection_mode="live_local",
     )
-    coordinator._resolve_device = lambda: None
 
     await coordinator.async_sync_clock()
 
@@ -790,7 +822,7 @@ async def test_outcome_survives_a_failed_poll(monkeypatch):
     # The refresh the service triggers then fails outright — the exact path the
     # first version of this test missed by polling successfully first, which
     # left the outcome already stamped and the failure path unexercised.
-    coordinator._resolve_device = _raise_no_device
+    coordinator._transport_factory = _raise_no_device
     data = await _poll(coordinator)
 
     assert data["clock_sync_result"] == const.SYNC_OK
@@ -798,7 +830,9 @@ async def test_outcome_survives_a_failed_poll(monkeypatch):
 
 
 def _raise_no_device():
-    raise RuntimeError("BLE device not found")
+    from custom_components.deye_ble.transport_base import DeyeTransportError
+
+    raise DeyeTransportError("BLE device not found")
 
 
 @pytest.mark.asyncio
@@ -821,7 +855,7 @@ async def test_outcome_survives_the_escalation_failure(monkeypatch):
     coordinator._consecutive_failures = coordinator._max_failures - 1
     await coordinator.async_sync_clock()
 
-    coordinator._resolve_device = _raise_no_device
+    coordinator._transport_factory = _raise_no_device
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
 
@@ -892,7 +926,7 @@ async def test_a_mismatched_attempt_keeps_its_link(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         # Corrupts the year on the first window only: attempt 1 verifies false
         # without raising, attempt 2 succeeds.
         fake = FakeInverter(clock, flags=SYNC_ON, corrupt_attempts=(1,))
@@ -903,7 +937,6 @@ async def test_a_mismatched_attempt_keeps_its_link(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False, connection_mode="live_local",
     )
-    coordinator._resolve_device = lambda: None
 
     await coordinator.async_sync_clock()
 
@@ -1310,7 +1343,7 @@ async def test_a_transport_error_cannot_erase_a_known_bad_clock(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         first = not built
         fake = FakeInverter(
             clock, flags=SYNC_ON,
@@ -1326,7 +1359,6 @@ async def test_a_transport_error_cannot_erase_a_known_bad_clock(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False,
     )
-    coordinator._resolve_device = lambda: None
 
     with pytest.raises(HomeAssistantError, match="LEFT WRONG"):
         await coordinator.async_sync_clock()
@@ -1442,8 +1474,8 @@ async def test_sync_clock_service_refuses_string_without_writing():
 
 
 @pytest.mark.asyncio
-async def test_sync_holds_the_ble_lock_across_the_whole_sequence(monkeypatch):
-    # _ble_lock is taken per-write elsewhere and released between calls, so a
+async def test_sync_holds_the_link_lock_across_the_whole_sequence(monkeypatch):
+    # _link_lock is taken per-write elsewhere and released between calls, so a
     # poll could otherwise land inside an open commit window — between sync-on
     # and sync-off — while the RTC registers are half-written.
     clock = VirtualClock(NOW)
@@ -1536,7 +1568,7 @@ async def test_known_wrong_survives_a_later_unverified_attempt(monkeypatch):
     _install_virtual_clock(monkeypatch, clock)
     built: list[FakeInverter] = []
 
-    def factory(_device):
+    def factory():
         first = not built
         fake = FakeInverter(
             clock, flags=SYNC_ON,
@@ -1555,7 +1587,6 @@ async def test_known_wrong_survives_a_later_unverified_attempt(monkeypatch):
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory,
         read_only=False,
     )
-    coordinator._resolve_device = lambda: None
 
     with pytest.raises(HomeAssistantError, match="LEFT WRONG"):
         await coordinator.async_sync_clock()
@@ -1671,7 +1702,7 @@ async def test_a_cancelled_re_enable_does_not_race_a_poll(monkeypatch):
     """Cleanup must stay SERIALIZED, not merely eventual.
 
     An earlier fix shielded the re-enable so a cancellation could not abort it.
-    That kept the write alive but let it run outside the BLE lock — and the
+    That kept the write alive but let it run outside the link lock — and the
     logger accepts one central, so it could collide with a poll or a later sync,
     with its exception seen by nobody. A write that escapes the lock is not a
     smaller problem than one that dies; it is a less visible one.
@@ -1776,7 +1807,7 @@ async def test_fake_rejects_two_concurrent_sessions():
     """Characterises the fake's connection model, which is load-bearing.
 
     The logger accepts ONE central. Until the fake enforced that, a write
-    escaping the coordinator's BLE lock was INEXPRESSIBLE — reviewable by
+    escaping the coordinator's link lock was INEXPRESSIBLE — reviewable by
     reading the code, invisible to the suite. This pins the enforcement so it
     cannot quietly lapse.
     """

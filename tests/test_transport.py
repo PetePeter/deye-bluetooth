@@ -1,7 +1,7 @@
-"""Transport resilience tests — the disconnect must never wedge the BLE lock.
+"""Transport resilience tests — the disconnect must never wedge the link lock.
 
 A hung ``BleakClient.disconnect()`` on a flaky ESP32-proxy link used to hold the
-coordinator's ``_ble_lock`` forever (the ``async with transport`` teardown never
+coordinator's ``_link_lock`` forever (the ``async with transport`` teardown never
 returned), leaving every entity ``unavailable`` until HA restarted. These tests
 pin the bounded-teardown contract that prevents that wedge.
 
@@ -15,6 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.deye_ble import transport as t
+from custom_components.deye_ble.transport_base import DeyeTransportError
+
+
+def test_legacy_ble_error_is_transport_error_alias():
+    assert t.DeyeBleError is DeyeTransportError
 
 
 class FakeBleakClient:
@@ -75,7 +80,7 @@ def patch_connect(monkeypatch):
 @pytest.mark.asyncio
 async def test_disconnect_returns_when_client_disconnect_hangs(patch_connect):
     # The wedge fix: a disconnect that never completes must not block the caller
-    # (and therefore must not hold the coordinator's BLE lock) indefinitely.
+    # (and therefore must not hold the coordinator's link lock) indefinitely.
     client = FakeBleakClient(disconnect_hangs=True)
     patch_connect(client)
 

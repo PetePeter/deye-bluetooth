@@ -1,7 +1,8 @@
 {
   "domain": "deye_ble",
-  "name": "Deye Bluetooth (Local)",
+  "name": "Deye Local (Bluetooth / WiFi)",
   "bluetooth": [{ "service_uuid": "00000922-0000-1000-8000-00805f9b34fb" }],
+  "dhcp": [{ "macaddress": "6879C4*" }, { "registered_devices": true }],
   "codeowners": ["@PetePeter"],
   "config_flow": true,
   "dependencies": ["bluetooth_adapters"],
@@ -9,5 +10,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/PetePeter/deye-bluetooth/issues",
   "requirements": ["bleak>=0.22.0", "bleak-retry-connector>=3.0.0"],
-  "version": "0.4.2"
+  "version": "0.4.6"
 }

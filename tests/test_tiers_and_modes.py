@@ -27,7 +27,7 @@ from custom_components.deye_ble import protocol as p
 from custom_components.deye_ble.helpers import apply_profile_choice, migrate_options
 from tests.fixtures.three_phase import FULL_FRAMES
 from tests.test_registers import FRAMES
-from tests.test_safety_coordinator import _counting_factory, _stub_ble_device
+from tests.test_safety_coordinator import _counting_factory
 from tests.test_single_phase import CONFIG, DEVICE_TYPE, TELEMETRY
 
 
@@ -56,7 +56,6 @@ def _coordinator(factory, **kwargs):
     coordinator = coord_mod.DeyeBleCoordinator(
         hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=factory, **kwargs,
     )
-    coordinator._resolve_device = lambda: object()
     return coordinator
 
 
@@ -292,7 +291,7 @@ class _SinglePhaseTransport:
 @pytest.mark.asyncio
 async def test_detect_profile_then_polls_never_read_the_device_type():
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t)
+    coordinator = _coordinator(lambda: t)
     assert await coordinator.async_detect_profile() == r.PROFILE_SINGLE_PHASE
 
     t.reads.clear()
@@ -302,10 +301,9 @@ async def test_detect_profile_then_polls_never_read_the_device_type():
 
 
 @pytest.mark.asyncio
-async def test_single_phase_write_lands_on_the_single_phase_register(monkeypatch):
-    _stub_ble_device(monkeypatch)
+async def test_single_phase_write_lands_on_the_single_phase_register():
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
     coordinator._write_backoff = 0
 
     reg = coordinator.register_profile.controls["max_sell_power"]
@@ -320,7 +318,7 @@ async def test_single_phase_clock_sync_writes_only_the_clock_block(monkeypatch):
     clock = VirtualClock(NOW)
     _install_virtual_clock(monkeypatch, clock)
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
 
     await coordinator.async_sync_clock()
 
@@ -366,7 +364,7 @@ async def test_single_phase_slow_tier_is_acknowledged_with_an_unset_tou_slot(clo
     t = _SinglePhaseTransport()
     t.words[250] = 0xFFFF                          # unset slot time: no tou_slots
     coordinator = _coordinator(
-        lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
+        lambda: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
     )
     data = await _poll(coordinator)
     assert "tou_slots" not in data
@@ -399,18 +397,16 @@ async def test_read_only_switch_locks_writes_before_the_options_listener_runs():
 
 
 @pytest.mark.asyncio
-async def test_write_queued_behind_a_poll_is_refused_if_read_only_turns_on(monkeypatch):
+async def test_write_queued_behind_a_poll_is_refused_if_read_only_turns_on():
     import asyncio
-
-    _stub_ble_device(monkeypatch)
     t = _SinglePhaseTransport()
-    coordinator = _coordinator(lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
+    coordinator = _coordinator(lambda: t, profile=r.PROFILE_SINGLE_PHASE, read_only=False)
 
-    await coordinator._ble_lock.acquire()          # a poll holds the link
+    await coordinator._link_lock.acquire()          # a poll holds the link
     write = asyncio.ensure_future(coordinator.async_write(232, 1))
     await asyncio.sleep(0)                         # write passes the first gate, queues
     coordinator.read_only = True
-    coordinator._ble_lock.release()
+    coordinator._link_lock.release()
 
     with pytest.raises(HomeAssistantError, match="Read Only"):
         await write
@@ -428,7 +424,7 @@ async def test_failed_slow_block_is_retried_once_then_acknowledged(clock):
 
     t = _ClockBlockFails()
     coordinator = _coordinator(
-        lambda _d: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
+        lambda: t, profile=r.PROFILE_SINGLE_PHASE, connection_mode=MODE_LIVE_LOCAL,
     )
     await _poll(coordinator)                       # slow block 18 fails
 

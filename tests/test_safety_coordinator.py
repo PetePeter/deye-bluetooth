@@ -5,12 +5,14 @@ Uses WriteableFakeTransport — no bleak.
 """
 from __future__ import annotations
 
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("homeassistant")
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.deye_ble import protocol as p
 from custom_components.deye_ble.models import DISCHARGE_SOC_REGS, REG_MAX_SELL_POWER
@@ -19,6 +21,16 @@ from tests.test_registers import FRAMES
 
 # Control block frame: work_mode=0 (Selling First), max_sell=100
 CONTROL_FRAME_100 = "+ok=01030400000064FBD8"
+
+
+def test_coordinator_has_no_homeassistant_bluetooth_import():
+    source = (
+        Path(__file__).parents[1]
+        / "custom_components"
+        / "deye_ble"
+        / "coordinator.py"
+    ).read_text(encoding="utf-8")
+    assert "homeassistant.components.bluetooth" not in source
 
 
 def _frames_with_control(*, max_sell: int = 100) -> dict[int, str]:
@@ -73,23 +85,16 @@ class WriteableFakeTransport(FakeTransport):
 
 # --- shared helpers ----------------------------------------------------------
 
-def _stub_ble_device(monkeypatch, *, present=True):
-    """Stub the HA bluetooth device lookup used by the write path.
+def _missing_transport():
+    from custom_components.deye_ble.transport_base import DeyeTransportError
 
-    ``async_ble_device_from_address`` needs a real ``hass``; these tests run
-    without one. Pass ``present=False`` to simulate a missing device.
-    """
-    from custom_components.deye_ble import coordinator as coord_mod
+    raise DeyeTransportError("BLE device AA:BB:CC:DD:EE:FF not found")
 
-    device = object() if present else None
 
-    def _lookup(_hass, _addr, *, connectable):
-        # Pinned: a non-connectable (advert-only) match cannot be dialled, so the
-        # coordinator must always ask for a connectable device.
-        assert connectable is True
-        return device
+def _missing_device_transport():
+    from custom_components.deye_ble.transport_base import DeyeDeviceNotFound
 
-    monkeypatch.setattr(coord_mod, "async_ble_device_from_address", _lookup)
+    raise DeyeDeviceNotFound("BLE device AA:BB:CC:DD:EE:FF not found")
 
 
 # --- dry-run tests -----------------------------------------------------------
@@ -103,7 +108,7 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=True,
         )
         # No device stub: the refusal must not depend on the device being found.
@@ -116,12 +121,12 @@ class TestReadOnly:
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         coordinator = DeyeBleCoordinator(
-            hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=lambda _dev: None,
+            hass=None, address="AA:BB:CC:DD:EE:FF", transport_factory=lambda: None,
         )
         assert coordinator.read_only is True
 
     @pytest.mark.asyncio
-    async def test_dry_run_off_calls_write(self, monkeypatch):
+    async def test_dry_run_off_calls_write(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         transport = WriteableFakeTransport(
@@ -130,18 +135,16 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
-        coordinator._resolve_device = lambda: None
-        _stub_ble_device(monkeypatch)
 
         await coordinator.async_write(REG_MAX_SELL_POWER, 200)
         assert len(transport.writes) == 1
         assert transport.writes[0] == (REG_MAX_SELL_POWER, 200)
 
     @pytest.mark.asyncio
-    async def test_dry_run_off_verifies_readback(self, monkeypatch):
+    async def test_dry_run_off_verifies_readback(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         transport = WriteableFakeTransport(
@@ -150,17 +153,15 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
-        coordinator._resolve_device = lambda: None
-        _stub_ble_device(monkeypatch)
 
         await coordinator.async_write(REG_MAX_SELL_POWER, 200)
         assert len(transport.writes) == 1
 
     @pytest.mark.asyncio
-    async def test_dry_run_off_readback_mismatch_raises(self, monkeypatch):
+    async def test_dry_run_off_readback_mismatch_raises(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         transport = WriteableFakeTransport(
@@ -169,11 +170,9 @@ class TestReadOnly:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
         )
-        coordinator._resolve_device = lambda: None
-        _stub_ble_device(monkeypatch)
 
         with pytest.raises(ValueError, match="readback"):
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
@@ -182,20 +181,15 @@ class TestReadOnly:
 # --- async_write_many (discharge SOC multi-slot write) -----------------------
 
 class TestWriteMany:
-    def _coordinator(self, transport, *, read_only, monkeypatch=None):
+    def _coordinator(self, transport, *, read_only):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=read_only,
         )
-        coordinator._resolve_device = lambda: None
-        # The write path resolves the device via the HA bluetooth helper, which
-        # needs a real hass. Stub it for the non-dry-run tests.
-        if monkeypatch is not None:
-            _stub_ble_device(monkeypatch)
         return coordinator
 
     @pytest.mark.asyncio
@@ -209,33 +203,33 @@ class TestWriteMany:
         assert transport.writes == []
 
     @pytest.mark.asyncio
-    async def test_dry_run_off_writes_all_and_verifies(self, monkeypatch):
+    async def test_dry_run_off_writes_all_and_verifies(self):
         transport = WriteableFakeTransport(
             readback_values={reg: 20 for reg in DISCHARGE_SOC_REGS},
         )
-        coordinator = self._coordinator(transport, read_only=False, monkeypatch=monkeypatch)
+        coordinator = self._coordinator(transport, read_only=False)
 
         await coordinator.async_write_many({reg: 20 for reg in DISCHARGE_SOC_REGS})
 
         assert transport.writes == [(reg, 20) for reg in DISCHARGE_SOC_REGS]
 
     @pytest.mark.asyncio
-    async def test_readback_mismatch_on_any_reg_raises(self, monkeypatch):
+    async def test_readback_mismatch_on_any_reg_raises(self):
         # Third slot reads back wrong -> the whole operation surfaces an error.
         readback = {reg: 20 for reg in DISCHARGE_SOC_REGS}
         readback[DISCHARGE_SOC_REGS[2]] = 99
         transport = WriteableFakeTransport(readback_values=readback)
-        coordinator = self._coordinator(transport, read_only=False, monkeypatch=monkeypatch)
+        coordinator = self._coordinator(transport, read_only=False)
 
         with pytest.raises(ValueError, match="readback"):
             await coordinator.async_write_many({reg: 20 for reg in DISCHARGE_SOC_REGS})
 
     @pytest.mark.asyncio
-    async def test_all_regs_tracked_for_reassert(self, monkeypatch):
+    async def test_all_regs_tracked_for_reassert(self):
         transport = WriteableFakeTransport(
             readback_values={reg: 20 for reg in DISCHARGE_SOC_REGS},
         )
-        coordinator = self._coordinator(transport, read_only=False, monkeypatch=monkeypatch)
+        coordinator = self._coordinator(transport, read_only=False)
 
         await coordinator.async_write_many({reg: 20 for reg in DISCHARGE_SOC_REGS})
 
@@ -252,9 +246,8 @@ class TestCarryForward:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
         )
-        coordinator._resolve_device = lambda: None
         # Prior cycle had an optimistic discharge_soc; a telemetry-only poll must
         # not drop it.
         coordinator.async_set_updated_data({"discharge_soc": 25})
@@ -280,9 +273,8 @@ class TestCarryForward:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
         )
-        coordinator._resolve_device = lambda: None
         coordinator.async_set_updated_data({key: value})
 
         data = await coordinator._async_update_data()
@@ -304,11 +296,10 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=False,
         )
-        coordinator._resolve_device = lambda: None
         coordinator._tracked_values = {REG_MAX_SELL_POWER: 200}
 
         await coordinator._async_update_data()
@@ -316,7 +307,7 @@ class TestReassert:
         assert transport.writes == []
 
     @pytest.mark.asyncio
-    async def test_reassert_on_drift_triggers_rewrite(self, monkeypatch):
+    async def test_reassert_on_drift_triggers_rewrite(self):
         """When reassert=True and drift detected, the value is re-applied."""
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
@@ -327,12 +318,10 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=True,
         )
-        coordinator._resolve_device = lambda: None
-        _stub_ble_device(monkeypatch)  # reassert re-write resolves the device
         # Device reports max_sell=100 but we tracked 200 → drift.
         coordinator._tracked_values = {REG_MAX_SELL_POWER: 200}
 
@@ -352,11 +341,10 @@ class TestReassert:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             read_only=False,
             reassert=True,
         )
-        coordinator._resolve_device = lambda: None
         # Tracked value matches what device reports — no drift.
         coordinator._tracked_values = {REG_MAX_SELL_POWER: 200}
 
@@ -368,36 +356,47 @@ class TestReassert:
 
 class TestBLEBusy:
     @pytest.mark.asyncio
-    async def test_write_device_not_found_raises_clear_error(self, monkeypatch):
+    async def test_write_device_not_found_raises_clear_error(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
         from homeassistant.exceptions import HomeAssistantError
 
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: WriteableFakeTransport(),
+            transport_factory=_missing_device_transport,
             read_only=False,
         )
-        _stub_ble_device(monkeypatch, present=False)
 
         with pytest.raises(HomeAssistantError, match="not found"):
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
 
     @pytest.mark.asyncio
-    async def test_poll_device_not_found_raises_update_failed(self, monkeypatch):
+    async def test_poll_transport_not_found_raises_update_failed(self):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+        from custom_components.deye_ble.transport_base import DeyeTransportError
         from homeassistant.helpers.update_coordinator import UpdateFailed
 
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: WriteableFakeTransport(),
+            transport_factory=_missing_transport,
         )
-        # Real _resolve_device runs; the bluetooth lookup returns no device.
-        _stub_ble_device(monkeypatch, present=False)
 
         with pytest.raises(UpdateFailed, match="not found"):
             await coordinator._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_dump_transport_not_found_raises_home_assistant_error(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="AA:BB:CC:DD:EE:FF",
+            transport_factory=_missing_device_transport,
+        )
+
+        with pytest.raises(HomeAssistantError, match="not found"):
+            await coordinator.async_dump_registers(0, 1)
 
 
 # --- Transient failure tolerance ---------------------------------------------
@@ -412,10 +411,9 @@ class TestFailureTolerance:
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=lambda: transport,
             max_failures=max_failures,
         )
-        coordinator._resolve_device = lambda: None
         return coordinator
 
     @pytest.mark.asyncio
@@ -427,7 +425,7 @@ class TestFailureTolerance:
 
         # Next poll fails — but we have prior data and are under threshold.
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
         result = await coordinator._async_update_data()
 
@@ -445,7 +443,7 @@ class TestFailureTolerance:
         coordinator.async_set_updated_data(good)
 
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
 
         # Failures 1 and 2 are tolerated.
@@ -462,13 +460,13 @@ class TestFailureTolerance:
         coordinator.async_set_updated_data(good)
 
         coordinator._transport_factory = (
-            lambda _dev: WriteableFakeTransport(fail_on_block=0x024A)
+            lambda: WriteableFakeTransport(fail_on_block=0x024A)
         )
         await coordinator._async_update_data()
         assert coordinator._consecutive_failures == 1
 
         # A recovered poll clears the run.
-        coordinator._transport_factory = lambda _dev: WriteableFakeTransport()
+        coordinator._transport_factory = lambda: WriteableFakeTransport()
         await coordinator._async_update_data()
         assert coordinator._consecutive_failures == 0
 
@@ -492,29 +490,28 @@ class TestWriteRetry:
     A genuine readback mismatch or a missing device is NOT a transient failure
     and must surface without burning retries."""
 
-    def _coordinator(self, transport, monkeypatch, *, attempts=3):
+    def _coordinator(self, transport, *, attempts=3):
         from custom_components.deye_ble.coordinator import DeyeBleCoordinator
 
+        factory = transport if callable(transport) else lambda: transport
         coordinator = DeyeBleCoordinator(
             hass=None,
             address="AA:BB:CC:DD:EE:FF",
-            transport_factory=lambda _dev: transport,
+            transport_factory=factory,
             read_only=False,
             write_attempts=attempts,
         )
-        coordinator._resolve_device = lambda: None
         coordinator._write_backoff = 0  # keep tests instant
-        _stub_ble_device(monkeypatch)
         return coordinator
 
     @pytest.mark.asyncio
-    async def test_retries_until_success(self, monkeypatch):
+    async def test_retries_until_success(self):
         # Fails the first two write attempts, lands on the third.
         transport = WriteableFakeTransport(
             readback_values={REG_MAX_SELL_POWER: 200},
             write_fail_times=2,
         )
-        coordinator = self._coordinator(transport, monkeypatch)
+        coordinator = self._coordinator(transport)
 
         await coordinator.async_write(REG_MAX_SELL_POWER, 200)
 
@@ -523,13 +520,13 @@ class TestWriteRetry:
         assert coordinator._tracked_values[REG_MAX_SELL_POWER] == 200
 
     @pytest.mark.asyncio
-    async def test_gives_up_after_max_attempts(self, monkeypatch):
+    async def test_gives_up_after_max_attempts(self):
         # Every write attempt times out — surfaces after exhausting the budget.
         transport = WriteableFakeTransport(
             readback_values={REG_MAX_SELL_POWER: 200},
             write_fail_times=99,
         )
-        coordinator = self._coordinator(transport, monkeypatch, attempts=3)
+        coordinator = self._coordinator(transport, attempts=3)
 
         with pytest.raises(TimeoutError):
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
@@ -537,13 +534,13 @@ class TestWriteRetry:
         assert transport.write_attempts == 3
 
     @pytest.mark.asyncio
-    async def test_readback_mismatch_not_retried(self, monkeypatch):
+    async def test_readback_mismatch_not_retried(self):
         # The write succeeds but reads back wrong — likely an inverter clamp, not
         # a flaky link. Fail fast so a retry can't mask it.
         transport = WriteableFakeTransport(
             readback_values={REG_MAX_SELL_POWER: 50},
         )
-        coordinator = self._coordinator(transport, monkeypatch)
+        coordinator = self._coordinator(transport)
 
         with pytest.raises(ValueError, match="readback"):
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
@@ -551,12 +548,11 @@ class TestWriteRetry:
         assert transport.write_attempts == 1
 
     @pytest.mark.asyncio
-    async def test_device_not_found_not_retried(self, monkeypatch):
+    async def test_device_not_found_not_retried(self):
         from homeassistant.exceptions import HomeAssistantError
 
         transport = WriteableFakeTransport()
-        coordinator = self._coordinator(transport, monkeypatch)
-        _stub_ble_device(monkeypatch, present=False)  # device absent
+        coordinator = self._coordinator(_missing_device_transport)
 
         with pytest.raises(HomeAssistantError, match="not found"):
             await coordinator.async_write(REG_MAX_SELL_POWER, 200)
@@ -564,12 +560,12 @@ class TestWriteRetry:
         assert transport.write_attempts == 0
 
     @pytest.mark.asyncio
-    async def test_write_many_retries_until_success(self, monkeypatch):
+    async def test_write_many_retries_until_success(self):
         transport = WriteableFakeTransport(
             readback_values={reg: 20 for reg in DISCHARGE_SOC_REGS},
             write_fail_times=2,
         )
-        coordinator = self._coordinator(transport, monkeypatch)
+        coordinator = self._coordinator(transport)
 
         await coordinator.async_write_many({reg: 20 for reg in DISCHARGE_SOC_REGS})
 
@@ -578,11 +574,11 @@ class TestWriteRetry:
             assert coordinator._tracked_values[reg] == 20
 
     @pytest.mark.asyncio
-    async def test_happy_path_single_attempt(self, monkeypatch):
+    async def test_happy_path_single_attempt(self):
         transport = WriteableFakeTransport(
             readback_values={REG_MAX_SELL_POWER: 200},
         )
-        coordinator = self._coordinator(transport, monkeypatch)
+        coordinator = self._coordinator(transport)
 
         await coordinator.async_write(REG_MAX_SELL_POWER, 200)
 
@@ -630,7 +626,7 @@ def _counting_factory(behaviors=None):
     created: list[CountingTransport] = []
     behaviors = behaviors or [{}]
 
-    def factory(_dev):
+    def factory():
         kw = behaviors[min(len(created), len(behaviors) - 1)]
         t = CountingTransport(**kw)
         created.append(t)
@@ -652,7 +648,6 @@ class TestKeepalive:
             transport_factory=factory,
             connection_mode=connection_mode,
         )
-        coordinator._resolve_device = lambda: object()
         return coordinator
 
     @pytest.mark.asyncio
@@ -708,3 +703,89 @@ class TestKeepalive:
 
         assert len(created) == 2
         assert all(t.connects == 1 and t.disconnects == 1 for t in created)
+
+    @pytest.mark.asyncio
+    async def test_persistent_transport_ignores_ble_modes_and_quiet_windows(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="10.98.2.22:502",
+            transport_factory=factory,
+            persistent_transport=True,
+        )
+        await coordinator.async_apply_options({
+            "connection_mode": "live_cloud",
+            "scan_interval": 30,
+            "live_interval": 2,
+            "cloud_sync_interval": 1,
+            "cloud_window": 10,
+        })
+
+        assert coordinator.connection_mode == "standard"
+        assert coordinator.update_interval.total_seconds() == 30
+        assert coordinator._in_quiet_window() is False
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert len(created) == 1
+        assert created[0].connects == 1
+        assert created[0].disconnects == 0
+        await coordinator.async_close()
+        assert created[0].disconnects == 1
+
+    @pytest.mark.asyncio
+    async def test_tcp_poll_failure_log_uses_host_port_label(self, caplog):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, _created = _counting_factory(behaviors=[{"fail_on_block": 0x024A}])
+        coordinator = DeyeBleCoordinator(
+            hass=None,
+            address="10.98.2.22:502",
+            transport_factory=factory,
+            persistent_transport=True,
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert "10.98.2.22:502" in caplog.text
+
+
+class TestReusedLinkRetry:
+    """A held link the peer closed while idle costs a reconnect, not a poll."""
+
+    @pytest.mark.asyncio
+    async def test_stale_reused_link_is_retried_once_on_a_fresh_link(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None, address="10.98.2.22:502",
+            transport_factory=factory, persistent_transport=True,
+        )
+        await coordinator._async_update_data()       # holds T1
+        created[0]._fail_on_block = -1               # T1 went stale
+
+        data = await coordinator._async_update_data()
+
+        assert len(created) == 2
+        assert created[0].disconnects == 1           # stale link dropped
+        assert coordinator._consecutive_failures == 0
+        assert data
+
+    @pytest.mark.asyncio
+    async def test_dump_registers_frees_the_held_link_first(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None, address="10.98.2.22:502",
+            transport_factory=factory, persistent_transport=True,
+        )
+        await coordinator._async_update_data()       # holds T1
+        await coordinator.async_dump_registers(0, 16)
+
+        assert created[0].disconnects == 1
+        assert coordinator._persistent is None

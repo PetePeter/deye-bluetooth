@@ -4,7 +4,17 @@ from __future__ import annotations
 DOMAIN = "deye_ble"
 
 CONF_LOGGER_SN = "logger_sn"
+CONF_MAC = "mac"
+CONF_INVERTER_SN = "inverter_sn"
 CONF_ADDRESS = "address"
+CONF_TRANSPORT = "transport"
+TRANSPORT_BLE = "ble"
+TRANSPORT_TCP = "tcp"
+CONF_HOST = "host"
+CONF_PORT = "port"
+CONF_UNIT = "unit"
+DEFAULT_PORT = 502
+DEFAULT_UNIT = 1
 CONF_PROFILE = "profile"   # entry.data: register map, detected once at setup
 PROFILE_AUTO = "auto"      # Options choice: drop the cached profile and re-detect
 CONF_READ_ONLY = "read_only"
@@ -15,6 +25,10 @@ CONF_LIVE_INTERVAL = "live_interval"
 CONF_SLOW_INTERVAL = "slow_interval"
 CONF_CLOUD_SYNC_INTERVAL = "cloud_sync_interval"
 CONF_CLOUD_WINDOW = "cloud_window"
+# Options that only shape a BLE link; a WiFi entry always holds one TCP link.
+BLE_ONLY_OPTIONS = frozenset({
+    CONF_CONNECTION_MODE, CONF_LIVE_INTERVAL, CONF_CLOUD_SYNC_INTERVAL, CONF_CLOUD_WINDOW,
+})
 # Pre-0.2 option keys, migrated by helpers.migrate_options.
 LEGACY_CONF_DRY_RUN = "dry_run"
 LEGACY_CONF_KEEPALIVE = "keepalive"
@@ -155,7 +169,7 @@ CLOCK_SYNC_ATTEMPTS = 3
 # own elapsed time and BLE latency; far too tight to admit a corrupted field.
 CLOCK_SYNC_TOLERANCE = 90
 
-DEVICE_NAME = "Deye Inverter (BLE)"  # coexistence with deyecloud "Deye Inverter"
+DEVICE_NAME = "Deye Inverter (Local)"  # distinct from deyecloud "Deye Inverter"
 
 # Re-export for convenience
 from .models import WORK_MODE_LABELS  # noqa: F401

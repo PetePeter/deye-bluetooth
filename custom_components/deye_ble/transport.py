@@ -18,6 +18,9 @@ from bleak import BleakClient
 from bleak_retry_connector import establish_connection
 
 from . import protocol as p
+from .transport_base import DeyeTransportError
+
+DeyeBleError = DeyeTransportError  # Backward-compatible public alias.
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,10 +33,6 @@ CONNECT_ATTEMPTS = 3    # establish_connection retries transient proxy failures
 # A hung disconnect on a flaky proxy link must never hold the caller (and thus
 # the coordinator's BLE lock) open — bound it, then drop the client regardless.
 DISCONNECT_TIMEOUT = 10.0
-
-
-class DeyeBleError(Exception):
-    """Connection lost, timed out, or the logger rejected a command."""
 
 
 class DeyeBleTransport:
@@ -88,21 +87,21 @@ class DeyeBleTransport:
                 max_attempts=CONNECT_ATTEMPTS,
             )
         except Exception as e:  # noqa: BLE001 — connect can raise many bleak errors
-            raise DeyeBleError(f"connect failed: {e}") from e
+            raise DeyeTransportError(f"connect failed: {e}") from e
         # start_notify can raise a raw bleak error. The GATT connection is ALREADY
         # open at this point, so on failure we MUST release it: the logger accepts
         # a single central and stops advertising while held, so a leaked link
         # wedges the inverter (and eats a proxy slot) until the ESP32 proxy is
         # restarted — an integration reload cannot undo it. Re-raise as
-        # DeyeBleError so the coordinator's failure grace rides it out.
+        # DeyeTransportError so the coordinator's failure grace rides it out.
         try:
             await self._open_console()
-        except DeyeBleError:
+        except DeyeTransportError:
             await self.disconnect()
             raise
         except Exception as e:  # noqa: BLE001 — notify can raise many bleak errors
             await self.disconnect()
-            raise DeyeBleError(f"start_notify failed: {e}") from e
+            raise DeyeTransportError(f"start_notify failed: {e}") from e
 
     async def _open_console(self) -> None:
         """Subscribe to the configured console, or scan GATT if absent (WiBLE 1.7+)."""
@@ -126,7 +125,7 @@ class DeyeBleTransport:
                     b"AT+DTYPE\n", write_char=write_char, timeout=probe
                 )
                 if not p.is_handshake_ack(reply):
-                    raise DeyeBleError(f"unexpected handshake reply: {reply!r}")
+                    raise DeyeTransportError(f"unexpected handshake reply: {reply!r}")
             except Exception:  # noqa: BLE001 — try next candidate pair
                 with suppress(Exception):
                     await self._client.stop_notify(notify_char)
@@ -138,7 +137,7 @@ class DeyeBleTransport:
                 write_char, notify_char,
             )
             return
-        raise DeyeBleError(
+        raise DeyeTransportError(
             f"no AT console answered among {len(writers)} write x {len(notifiers)} notify chars"
         )
 
@@ -174,7 +173,7 @@ class DeyeBleTransport:
         self, payload: bytes, *, write_char: str | None = None, timeout: float | None = None
     ) -> str:
         if self._client is None or self._loop is None:
-            raise DeyeBleError("not connected")
+            raise DeyeTransportError("not connected")
         self._reply = self._loop.create_future()
         await self._client.write_gatt_char(
             write_char or self._write_char, payload, response=True
@@ -182,7 +181,7 @@ class DeyeBleTransport:
         try:
             return await asyncio.wait_for(self._reply, timeout or self._timeout)
         except asyncio.TimeoutError as e:
-            raise DeyeBleError(f"no reply to {payload!r}") from e
+            raise DeyeTransportError(f"no reply to {payload!r}") from e
         finally:
             self._reply = None
 
@@ -192,14 +191,14 @@ class DeyeBleTransport:
             return
         reply = await self._command(b"AT+DTYPE\n")
         if not p.is_handshake_ack(reply):
-            raise DeyeBleError(f"unexpected handshake reply: {reply!r}")
+            raise DeyeTransportError(f"unexpected handshake reply: {reply!r}")
 
     async def read(self, address: int, count: int) -> list[int]:
         reply = await self._command(p.wrap_read(p.build_read(address, count)))
         try:
             return p.parse_read(reply)
         except p.ProtocolError as e:
-            raise DeyeBleError(str(e)) from e
+            raise DeyeTransportError(str(e)) from e
 
     async def write_block(self, address: int, values: list[int]) -> None:
         """Write a contiguous register range in ONE frame (see build_write_block).
@@ -212,9 +211,9 @@ class DeyeBleTransport:
         try:
             acked = p.parse_write_ack(reply, request)
         except p.ProtocolError as e:
-            raise DeyeBleError(str(e)) from e
+            raise DeyeTransportError(str(e)) from e
         if not acked:
-            raise DeyeBleError(
+            raise DeyeTransportError(
                 f"block write to 0x{address:04X} not acked: {reply!r}"
             )
 
@@ -225,6 +224,6 @@ class DeyeBleTransport:
         try:
             acked = p.parse_write_ack(reply, request)
         except p.ProtocolError as e:
-            raise DeyeBleError(str(e)) from e
+            raise DeyeTransportError(str(e)) from e
         if not acked:
-            raise DeyeBleError(f"write to 0x{address:04X} not acked: {reply!r}")
+            raise DeyeTransportError(f"write to 0x{address:04X} not acked: {reply!r}")

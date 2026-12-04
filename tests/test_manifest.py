@@ -26,7 +26,7 @@ class TestManifest:
     def test_manifest_is_valid_json(self):
         data = _load(COMPONENT / "manifest.json")
         assert data["domain"] == "deye_ble"
-        assert data["name"] == "Deye Bluetooth (Local)"
+        assert data["name"] == "Deye Local (Bluetooth / WiFi)"
         assert data["codeowners"]
         assert data["config_flow"] is True
         assert data["iot_class"] == "local_polling"
@@ -39,6 +39,13 @@ class TestManifest:
         assert any(
             entry.get("service_uuid") for entry in ble
         ), "bluetooth entries must include service_uuid"
+
+    def test_manifest_tracks_deye_and_registered_device_macs(self):
+        data = _load(COMPONENT / "manifest.json")
+        assert data["dhcp"] == [
+            {"macaddress": "6879C4*"},
+            {"registered_devices": True},
+        ]
 
 
 class TestServices:

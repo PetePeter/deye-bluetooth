@@ -10,6 +10,8 @@ import logging
 from datetime import date, datetime
 from typing import Any, Mapping, Protocol
 
+import voluptuous as vol
+
 from . import codec
 from . import models as r
 from .models.base import Point, Select
@@ -19,6 +21,7 @@ from .const import (
     CONF_PROFILE,
     CONF_READ_ONLY,
     CONF_SCAN_INTERVAL,
+    CONF_TRANSPORT,
     DEFAULT_SCAN_INTERVAL,
     LEGACY_CONF_DRY_RUN,
     LEGACY_CONF_KEEPALIVE,
@@ -27,6 +30,8 @@ from .const import (
     MODE_LIVE_LOCAL,
     MODE_STANDARD,
     PROFILE_AUTO,
+    TRANSPORT_BLE,
+    TRANSPORT_TCP,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,6 +93,20 @@ async def async_poll(transport: Transport, **kwargs) -> dict[str, Any]:
     """:func:`async_read_tiers` without the slow-completion flag."""
     data, _slow_complete = await async_read_tiers(transport, **kwargs)
     return data
+
+
+def int_range(lo: int, hi: int):
+    """Voluptuous validator for an integer form field within [lo, hi]."""
+    return vol.All(vol.Coerce(int), vol.Range(min=lo, max=hi))
+
+
+def entry_transport(entry) -> str:
+    """The transport of a config entry; entries predating WiFi are BLE."""
+    return entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE)
+
+
+def is_tcp_entry(entry) -> bool:
+    return entry_transport(entry) == TRANSPORT_TCP
 
 
 def apply_profile_choice(data: Mapping[str, Any], choice: str) -> dict[str, Any] | None:
@@ -270,6 +289,22 @@ def validate_logger_sn(sn: str) -> str:
     if not sn.isalnum():
         raise ValueError("Logger serial must be alphanumeric")
     return sn
+
+
+def parse_proc_arp(text: str, ip: str) -> str | None:
+    """Return a complete ARP MAC for *ip*, ignoring incomplete proc rows."""
+    for line in text.splitlines():
+        columns = line.split()
+        if len(columns) < 6 or columns[0] != ip:
+            continue
+        try:
+            flags = int(columns[2], 16)
+        except ValueError:
+            continue
+        mac = columns[3].lower()
+        if flags and mac != "00:00:00:00:00:00":
+            return mac
+    return None
 
 
 # --- Control register ↔ entity key mapping --------------------------------

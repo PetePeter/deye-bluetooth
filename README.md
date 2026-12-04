@@ -1,11 +1,12 @@
-# Deye Bluetooth (Local) — Home Assistant Integration
+# Deye Local (Bluetooth / WiFi) — Home Assistant Integration
 
-Local monitoring and control of Deye inverters over **Bluetooth Low Energy**, with
-**no cloud dependency**. Supports three-phase hybrid inverters, single-phase LV
+Local monitoring and control of Deye inverters over **Bluetooth Low Energy** or
+**WiFi (Modbus TCP)**, with **no cloud dependency**. Supports three-phase hybrid
+inverters, single-phase LV
 hybrid inverters (SUN-xK-SG0xLP1), and **three-phase on-grid string inverters**
 (SUN-xK-G0x, Modbus V118). This integration reads all telemetry and writes all
-supported controls directly to the inverter's logger stick via BLE, using the same
-Modbus registers as the Deye Cloud.
+supported controls directly to the inverter through its logger stick, using the
+same Modbus registers as the Deye Cloud.
 
 ## Architecture
 
@@ -18,20 +19,22 @@ graph LR
         B[deye_ble<br/>integration]
         C[ha-deyecloud-bridge<br/>cloud integration]
     end
-    D[Logger Stick<br/>BLE service 0x0922]
+    D[Logger Stick<br/>BLE service 0x0922 / Modbus TCP]
     E[Inverter<br/>Modbus registers]
     F[Deye Cloud]
 
     A <-->|BLE exclusive| D
     B <-->|BLE (Modbus over AT)| D
+    B <-->|WiFi (Modbus TCP)| D
     C -->|MQTT/TLS| F
     F -->|Modbus over MQTT| D
     D ---|Modbus| E
 ```
 
-> **One BLE central at a time.** The logger stick accepts a single BLE
-> connection — the phone Deye app and this HA integration cannot both connect
-> simultaneously. Close the Deye phone app before using the BLE integration.
+> **One BLE central at a time.** With the BLE transport, the logger stick
+> accepts a single BLE connection — the phone Deye app and this HA integration
+> cannot both connect simultaneously. Close the Deye phone app before using
+> the BLE transport.
 
 Model-specific register maps, decoded points, and verified controls live under
 `custom_components/deye_ble/models/`. See
@@ -42,8 +45,8 @@ the cross-model contracts.
 
 This integration is designed to run **in parallel** with
 [`ha-deyecloud-bridge`](https://github.com/PetePeter/ha-deyecloud-bridge).
-Both report the same telemetry keys with the same scaling — the BLE device is
-registered as **"Deye Inverter (BLE)"** (distinct from the cloud bridge's
+Both report the same telemetry keys with the same scaling — the local device is
+registered as **"Deye Inverter (Local)"** (distinct from the cloud bridge's
 "Deye Inverter"), so entity IDs and device registry entries never collide.
 
 Use the
@@ -60,7 +63,7 @@ running and untouched.
 2. Download the integration through HACS.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for
-   **Deye Bluetooth (Local)**.
+   **Deye Local (Bluetooth / WiFi)**.
 
 ## Deployment & updating
 
@@ -80,7 +83,7 @@ flowchart LR
 To roll out a change to an installed instance:
 
 1. `git push` to `master` (done by the maintainer).
-2. On the HA box: **HACS → Deye Bluetooth (Local) → ⋮ → Redownload** and pick
+2. On the HA box: **HACS → Deye Local (Bluetooth / WiFi) → ⋮ → Redownload** and pick
    the `master` branch.
 3. **Restart Home Assistant** (Settings → System → Restart) — Python
    integrations are only reloaded on restart.
@@ -92,16 +95,62 @@ To roll out a change to an installed instance:
 
 ## Configuration
 
-The config flow supports two paths:
+The config flow supports Bluetooth and WiFi paths:
 
 | Path | Description |
 |------|-------------|
 | **BLE Discovery** | If the logger is advertising nearby, HA discovers it automatically via service UUID `00000922-...`. Confirm by entering the logger serial number. |
-| **Manual** | Pick a discovered BLE device from the list, then enter the logger serial number. |
+| **Manual (Bluetooth)** | Pick a discovered BLE device from the list, then enter the logger serial number. |
+| **WiFi** | Enter the logger's IP address, Modbus TCP port/unit and serial number (see below). |
+| **DHCP Discovery** | A device on your LAN that answers Modbus TCP is offered for setup; enter the logger serial to confirm. Loggers that are already configured are not offered, and the card can be ignored. |
+
+A logger is configured once: adding the same logger serial again, over either
+path, is refused. Switch an existing entry between Bluetooth and WiFi in
+**Options** instead.
 
 The **logger serial number** (e.g. `DEYE00000001`) is the BLE advertised name
-printed on the logger stick. It becomes the config entry's unique identifier and
-drives all entity unique IDs.
+printed on the logger stick. It drives all entity unique IDs. Bluetooth entries
+are identified by the logger's BLE address, WiFi entries by the logger serial.
+Over WiFi only the inverter serial is read back, so type the logger serial
+carefully.
+
+### WiFi (Modbus TCP)
+
+To use WiFi, first enable **Modbus TCP** for **Link2** in the
+logger's WiBLE app. Link2 is recommended. Enabling Modbus TCP on Link1 can stop
+the logger's cloud connection unless Link2 is set to **Deye MQTTS**. Add the
+integration and choose **WiFi** in the setup menu, then enter the logger's LAN
+IP address, port (`502` by default), unit ID (`1` by default), and logger serial
+number. The integration reads the serial number from the inverter to validate
+the connection.
+
+A WiFi entry holds one Modbus TCP connection open and polls at the standard
+interval. Connection Mode, Live interval and the Cloud quiet window are
+Bluetooth-only: they are hidden from Options and not created as entities on
+WiFi entries. The logger typically accepts one Modbus TCP client, so the
+integration releases its connection before checking a changed address or
+dumping registers, and reconnects once when a held connection has gone stale.
+
+When the integration knows the logger's MAC address, it tracks the logger's
+DHCP address. A new address is adopted only after it answers with this entry's
+inverter serial, so a range extender's MAC or a static host is never
+overwritten by an unrelated lease. A static DHCP
+lease for the logger is recommended so its address remains predictable. DHCP
+discovery usually does not cross VLAN boundaries; keep the logger and Home
+Assistant on the same VLAN or configure the connection manually if discovery is
+not relayed.
+
+An existing entry can be switched between Bluetooth and WiFi in **Options**.
+To switch to WiFi, enter the logger address and Modbus settings. To switch back
+to Bluetooth, keep the logger in BLE range and advertising. Both switches keep
+the existing config entry and entity IDs, so automations that refer to those
+entities continue to work after the integration reloads.
+
+The logger must be reachable on the local network, and typically accepts one
+Modbus TCP client at a time. Modbus TCP has no authentication or encryption:
+anyone who can reach the logger on the LAN can read registers and send writes.
+The integration's **Read Only** option blocks writes from this integration by
+default; it does not restrict other clients or secure the logger's Modbus port.
 
 ### Inverter profile
 
@@ -120,17 +169,17 @@ have no battery or TOU hardware and operate in telemetry-only monitoring mode.
 
 ### Options
 
-After setup, **Settings → Devices & Services → Deye Bluetooth (Local) → Options**
+After setup, **Settings → Devices & Services → Deye Local (Bluetooth / WiFi) → Options**
 (the same settings are also CONFIG entities on the device page):
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | **Read Only** | ON | Refuses every inverter write and clock sync with an error; the entity keeps the inverter's value. Also the `Read Only` switch. |
-| **Connection Mode** | Standard | See below. Also the `Connection Mode` select. |
+| **Connection Mode** | Standard | See below. Also the `Connection Mode` select. Bluetooth only. |
 | **Standard poll interval** | 60 s | Poll interval in Standard mode (30–600 s). |
-| **Live poll interval** | 5 s | Poll interval in both Live modes (2–60 s). |
+| **Live poll interval** | 5 s | Poll interval in both Live modes (2–60 s). Bluetooth only. |
 | **Slow poll interval** | 300 s | Slow tier (settings, clock, BMS limits, lifetime info), 300–3600 s. |
-| **Cloud quiet window every / length** | 300 s / 30 s | Live + Deye Cloud only. |
+| **Cloud quiet window every / length** | 300 s / 30 s | Live + Deye Cloud only (Bluetooth). |
 | **Reassert** | OFF | If a cloud/app write changes a register that HA last set, re-apply the HA value on the next poll cycle. |
 | **Inverter type** | detected | Auto-detect / Three-phase / Single-phase / String (on-grid). Pins the register map; saving a change reloads the integration. |
 
@@ -295,7 +344,8 @@ protecting against erroneous writes. Instead, it exposes:
   and `Inverter Problem` (tripped when any alarm or fault bit is active in registers 101–108).
 
 Every profile also gets the CONFIG entities `Read Only`, `Connection Mode` and
-the poll-interval numbers.
+the poll-interval numbers (WiFi entries get only `Read Only`, the standard and
+slow intervals).
 
 ### Intentionally not implemented
 

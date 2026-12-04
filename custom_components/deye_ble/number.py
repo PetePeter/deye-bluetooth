@@ -8,6 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    BLE_ONLY_OPTIONS,
     CONF_CLOUD_SYNC_INTERVAL,
     CONF_CLOUD_WINDOW,
     CONF_LIVE_INTERVAL,
@@ -32,6 +33,7 @@ from .const import (
     MIN_SLOW_INTERVAL,
 )
 from .entity import OptionEntity, device_info
+from .helpers import is_tcp_entry
 from .models.base import Number as NumberDescription
 
 
@@ -40,7 +42,11 @@ async def async_setup_entry(
 ) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
     sn = entry.data[CONF_LOGGER_SN]
-    entities: list[NumberEntity] = [cls(coordinator, entry) for cls in OPTION_NUMBERS]
+    tcp = is_tcp_entry(entry)
+    entities: list[NumberEntity] = [
+        cls(coordinator, entry) for cls in OPTION_NUMBERS
+        if not (tcp and cls._option in BLE_ONLY_OPTIONS)
+    ]
     for point in coordinator.model.write_points:
         if any(isinstance(show, NumberDescription) for show in point.shows):
             entities.append(DeyeModelNumber(coordinator, entry, point))

@@ -6,13 +6,13 @@ SN validation live in helpers.py and stay unit-testable without HA.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -70,6 +70,7 @@ from .helpers import (
     time_of_day_drift_seconds,
     verify_readback,
 )
+from .transport_base import DeyeDeviceNotFound, DeyeTransport
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         self,
         hass,
         address: str,
-        transport_factory,  # (BLEDevice) -> DeyeBleTransport
+        transport_factory: Callable[[], DeyeTransport],
         scan_interval: int = DEFAULT_SCAN_INTERVAL,
         slow_interval: int = DEFAULT_SLOW_INTERVAL,
         read_only: bool = DEFAULT_READ_ONLY,
@@ -99,6 +100,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         cloud_window: int = DEFAULT_CLOUD_WINDOW,
         profile: str = r.PROFILE_THREE_PHASE,
         console_uuids: dict[str, str] | None = None,
+        persistent_transport: bool = False,
     ) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN)
         self._address = address
@@ -124,9 +126,10 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         self._clock_sync_state: dict[str, object] = {}
         self._clock_sync_seq = 0
         # Set when a cancelled sync hands its Time Sync re-enable to a task that
-        # waits for the BLE lock; awaited on unload so it cannot outlive us.
+        # waits for the link lock; awaited on unload so it cannot outlive us.
         self._pending_enable = None
         self._mode = connection_mode
+        self._persistent_transport = persistent_transport
         self._cloud_sync_interval = cloud_sync_interval
         self._cloud_window = cloud_window
         # LIVE_CLOUD quiet-window schedule (monotonic); 0.0 = not yet armed.
@@ -136,10 +139,10 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         # The single reused transport in the LIVE modes; None when there is no
         # live session (STANDARD, not yet connected, quiet, or dropped on error).
         self._persistent = None
-        # The logger accepts ONE BLE central at a time, so polls and writes must
+        # The logger accepts ONE client at a time, so polls and writes must
         # never hold a connection simultaneously, or bleak reports
-        # "br-connection-canceled". This lock serializes all BLE sessions.
-        self._ble_lock = asyncio.Lock()
+        # "br-connection-canceled". This lock serializes all link sessions.
+        self._link_lock = asyncio.Lock()
 
     @property
     def read_only(self) -> bool:
@@ -198,18 +201,24 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL
         )
         self._cloud_window = options.get(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW)
-        mode = options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
+        mode = (
+            MODE_STANDARD
+            if self._persistent_transport
+            else options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
+        )
         if mode != self._mode:
             self._mode = mode
             self._next_quiet = self._quiet_until = 0.0
         self._apply_update_interval()
-        if self._mode == MODE_STANDARD:
-            async with self._ble_lock:
+        if self._mode == MODE_STANDARD and not self._persistent_transport:
+            async with self._link_lock:
                 await self._drop_persistent()
 
     def _hold_link(self) -> bool:
         """Reuse one link: the LIVE modes, outside a quiet window."""
-        return self._mode != MODE_STANDARD and time.monotonic() >= self._quiet_until
+        return self._persistent_transport or (
+            self._mode != MODE_STANDARD and time.monotonic() >= self._quiet_until
+        )
 
     def _in_quiet_window(self) -> bool:
         """True while LIVE_CLOUD is giving the logger its radio back.
@@ -219,7 +228,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         stand down: a write or clock sync the user asks for during a window
         still runs, on a fresh session that is closed again afterwards.
         """
-        if self._mode != MODE_LIVE_CLOUD:
+        if self._persistent_transport or self._mode != MODE_LIVE_CLOUD:
             return False
         now = time.monotonic()
         if now < self._quiet_until:
@@ -249,7 +258,12 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                 await pending
             except Exception:  # noqa: BLE001 — already logged by the task
                 pass
-        async with self._ble_lock:
+        async with self._link_lock:
+            await self._drop_persistent()
+
+    async def async_release_link(self) -> None:
+        """Free the held link so another client (a probe, the app) can connect."""
+        async with self._link_lock:
             await self._drop_persistent()
 
     async def _drop_persistent(self) -> None:
@@ -259,25 +273,26 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             try:
                 await transport.disconnect()
             except Exception:  # noqa: BLE001 — teardown is best-effort
-                _LOGGER.debug("dropping persistent BLE link failed", exc_info=True)
+                _LOGGER.debug("dropping persistent transport link failed", exc_info=True)
 
     @asynccontextmanager
-    async def _session(self, ble_device):
+    async def _session(self):
         """Yield a connected transport following the connection mode.
 
         STANDARD (and a LIVE_CLOUD quiet window): open a fresh session and close
-        it on exit — every poll/write reconnects. LIVE: connect once and reuse
-        the link across polls and writes, but drop it on any error so the next
-        call cleanly reconnects. Callers hold ``_ble_lock`` around this.
+        it on exit — every poll/write reconnects. LIVE or a transport that
+        requires a persistent session: connect once and reuse the link across
+        polls and writes, but drop it on any error so the next call reconnects.
+        Callers hold ``_link_lock`` around this.
         """
         if not self._hold_link():
-            async with self._transport_factory(ble_device) as transport:
+            async with self._transport_factory() as transport:
                 self._remember_console_uuids(transport)
                 yield transport
             return
 
         if self._persistent is None:
-            transport = self._transport_factory(ble_device)
+            transport = self._transport_factory()
             await transport.connect()
             self._remember_console_uuids(transport)
             self._persistent = transport
@@ -314,9 +329,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         Called at setup only when the entry has no cached profile; the result
         is stored in entry.data so later polls and writes never re-detect.
         """
-        ble_device = self._resolve_device()
-        async with self._ble_lock:
-            async with self._session(ble_device) as transport:
+        async with self._link_lock:
+            async with self._session() as transport:
                 self._profile = await async_detect_profile(transport)
         return self._profile
 
@@ -341,32 +355,18 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             tiers.add(r.TIER_SLOW)
         return tiers
 
-    def _resolve_device(self):
-        ble_device = async_ble_device_from_address(
-            self.hass, self._address, connectable=True
-        )
-        if ble_device is None:
-            raise UpdateFailed(f"BLE device {self._address} not found")
-        return ble_device
-
     async def _async_update_data(self) -> dict:
         try:
             if self._in_quiet_window() and self.data is not None:
-                async with self._ble_lock:
+                async with self._link_lock:
                     await self._drop_persistent()
                 return self.data
-
-            ble_device = self._resolve_device()
 
             # Decide once per cycle — re-checking after the await could acknowledge
             # a dirty mark that arrived mid-poll without the slow tier being read.
             tiers = self._due_tiers()
 
-            async with self._ble_lock:
-                async with self._session(ble_device) as transport:
-                    data, slow_complete = await async_read_tiers(
-                        transport, profile=self._profile, tiers=tiers,
-                    )
+            data, slow_complete = await self._read_tiers(tiers)
         except Exception as e:
             return self._handle_poll_failure(e)
 
@@ -428,6 +428,28 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
 
         return data
 
+    async def _read_tiers(self, tiers: set[str]):
+        """Read the due tiers, retrying once on a fresh link if a reused one failed.
+
+        A held link can be closed by the logger while idle; that only shows on
+        the next read, so a stale socket should cost a reconnect, not a poll.
+        """
+        async with self._link_lock:
+            reused = self._persistent is not None
+            try:
+                async with self._session() as transport:
+                    return await async_read_tiers(
+                        transport, profile=self._profile, tiers=tiers,
+                    )
+            except Exception as exc:  # noqa: BLE001 — retried once, then raised
+                if not reused:
+                    raise
+                _LOGGER.debug("reused link failed (%s); reconnecting once", exc)
+            async with self._session() as transport:
+                return await async_read_tiers(
+                    transport, profile=self._profile, tiers=tiers,
+                )
+
     def _with_sync_outcome(self, data: dict | None) -> dict:
         """Stamp the last clock-sync result onto a data snapshot.
 
@@ -452,7 +474,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
 
         if self.data is not None and self._consecutive_failures < self._max_failures:
             _LOGGER.warning(
-                "BLE poll failed for %s (%d/%d), keeping last values: %s",
+                "poll failed for %s (%d/%d), keeping last values: %s",
                 self._address,
                 self._consecutive_failures,
                 self._max_failures,
@@ -465,7 +487,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             # here. Re-merging would be a line no test could ever fail on.
             return self.data
 
-        _LOGGER.warning("BLE poll failed for %s: %s", self._address, exc)
+        _LOGGER.warning("poll failed for %s: %s", self._address, exc)
         raise UpdateFailed(str(exc)) from exc
 
     async def async_write(self, reg: int, value: int) -> None:
@@ -497,18 +519,18 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
 
         Diagnostic only: read-only, blocks that the inverter rejects are noted
         and skipped rather than aborting the sweep. Serialized against the poll
-        via the BLE lock (one central at a time). 100-reg reads get no BLE reply,
+        via the link lock (one central at a time). 100-reg reads get no BLE reply,
         so the default block size matches the small-read limit.
         """
-        ble_device = async_ble_device_from_address(
-            self.hass, self._address, connectable=True
-        )
-        if ble_device is None:
-            raise HomeAssistantError(f"BLE device {self._address} not found")
-
         lines: list[str] = []
-        async with self._ble_lock:
-            async with self._transport_factory(ble_device) as transport:
+        async with self._link_lock:
+            # Our own held link would occupy the logger's only client slot.
+            await self._drop_persistent()
+            try:
+                transport = self._transport_factory()
+            except DeyeDeviceNotFound as exc:
+                raise HomeAssistantError(str(exc)) from exc
+            async with transport as transport:
                 await transport.handshake()
                 addr = start
                 while addr < end:
@@ -572,7 +594,6 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         self._refuse_if_clock_not_writable()
         self._refuse_if_read_only()
 
-        ble_device = self._resolve_device()
         pre_flags: int | None = None
         last_error: Exception | None = None
         enable_error: Exception | None = None
@@ -586,15 +607,17 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         skipped = False
         cancelled = False
 
-        async with self._ble_lock:
+        async with self._link_lock:
             self._refuse_if_read_only()  # may have changed while queued
             try:
                 if min_drift is not None:
                     try:
-                        async with self._session(ble_device) as transport:
+                        async with self._session() as transport:
                             await transport.handshake()
                             pre_flags = await self._read_time_sync(transport)
                             drift = await self._read_drift(transport)
+                    except DeyeDeviceNotFound:
+                        raise
                     except Exception as exc:  # noqa: BLE001 — unknown means sync
                         _LOGGER.warning(
                             "could not read the clock before deciding (%s) — "
@@ -623,7 +646,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                     for attempt in range(1, CLOCK_SYNC_ATTEMPTS + 1):
                         attempts = attempt
                         try:
-                            async with self._session(ble_device) as transport:
+                            async with self._session() as transport:
                                 await transport.handshake()
                                 if pre_flags is None:
                                     # The other bits of 0x00E4 belong to the
@@ -639,6 +662,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                             ever_wrong = ever_wrong or verdict == VERIFY_WRONG
                             if verdict == VERIFY_OK:
                                 break
+                        except DeyeDeviceNotFound:
+                            raise
                         except Exception as exc:  # noqa: BLE001 — a flaky link earns a retry
                             # Caught OUTSIDE the session context, so a failed
                             # link is dropped before the next attempt.
@@ -651,13 +676,15 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
 
                     if ever_wrong and verdict != VERIFY_OK:
                         verdict, attempts = await self._push_while_known_bad(
-                            ble_device, pre_flags, attempts
+                            pre_flags, attempts
                         )
                         ever_wrong = ever_wrong or verdict == VERIFY_WRONG
                     # A clock last seen WRONG stays reported as wrong unless
                     # something later verified it good.
                     if ever_wrong and verdict != VERIFY_OK:
                         verdict = VERIFY_WRONG
+            except DeyeDeviceNotFound as exc:
+                raise UpdateFailed(str(exc)) from exc
             except asyncio.CancelledError:
                 cancelled = True
                 raise
@@ -665,7 +692,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                 # Never raises — see _enable_time_sync. A raise here would
                 # replace the exception already unwinding (including a
                 # CancelledError) and skip the outcome record below.
-                enable_error = await self._enable_time_sync(ble_device, pre_flags)
+                enable_error = await self._enable_time_sync(pre_flags)
                 if cancelled:
                     # Cancellation would otherwise bypass the outcome entirely,
                     # leaving a verifier with no result at all for this run.
@@ -741,7 +768,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         return SYNC_FAILED
 
     async def _push_while_known_bad(
-        self, ble_device, pre_flags: int | None, attempts: int
+        self, pre_flags: int | None, attempts: int
     ) -> tuple[str, int]:
         """Keep correcting while the RTC is VERIFIED wrong, on a bounded budget.
 
@@ -774,7 +801,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             await asyncio.sleep(CLOCK_KNOWN_BAD_BACKOFF)
             attempts += 1
             try:
-                async with self._session(ble_device) as transport:
+                async with self._session() as transport:
                     await transport.handshake()
                     # Bound the ATTEMPT, not just the wait before it. Checking
                     # the deadline only before sleeping leaves a slow handshake,
@@ -789,6 +816,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                         "inverter clock corrected on extension attempt %d", extra
                     )
                     return verdict, attempts
+            except DeyeDeviceNotFound:
+                raise
             except Exception as exc:  # noqa: BLE001 — keep trying, it is still wrong
                 _LOGGER.warning("clock extension attempt %d failed: %s", extra, exc)
                 verdict = VERIFY_UNVERIFIED
@@ -926,7 +955,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
 
         return VERIFY_OK
 
-    async def _enable_time_sync(self, ble_device, pre_flags: int | None) -> Exception | None:
+    async def _enable_time_sync(self, pre_flags: int | None) -> Exception | None:
         """Leave Time Sync ON, keeping every other bit of 0x00E4 as found.
 
         Always ON, never "as it was": see :meth:`async_sync_clock`. This is a
@@ -937,7 +966,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         would replace whatever is already propagating (including a
         CancelledError) and skip the outcome record.
 
-        On cancellation the write is handed to a task that ACQUIRES THE BLE LOCK
+        On cancellation the write is handed to a task that ACQUIRES THE LINK LOCK
         ITSELF. An earlier version shielded the write instead, which kept it
         alive but let it run outside the lock — and the logger accepts a single
         central, so a background write could collide with a poll or a later
@@ -949,15 +978,15 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             return None  # never read the flag, so never touched it
 
         try:
-            await self._write_time_sync_on(ble_device, pre_flags)
+            await self._write_time_sync_on(pre_flags)
             return None
         except asyncio.CancelledError as exc:
             _LOGGER.warning(
                 "cancelled while re-enabling Time Sync — retrying it after the "
-                "BLE lock is released"
+                "link lock is released"
             )
             self._pending_enable = asyncio.ensure_future(
-                self._enable_after_release(ble_device, pre_flags)
+                self._enable_after_release(pre_flags)
             )
             return exc
         except Exception as exc:  # noqa: BLE001 — reported, never masked
@@ -967,16 +996,16 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             )
             return exc
 
-    async def _enable_after_release(self, ble_device, pre_flags: int) -> None:
+    async def _enable_after_release(self, pre_flags: int) -> None:
         """Re-enable Time Sync once the sequence's lock is free.
 
         Takes the lock rather than racing it, so the single-central rule still
         holds, and publishes what happened so a cancelled sync does not leave
         cloud calibration disabled with nobody the wiser.
         """
-        async with self._ble_lock:
+        async with self._link_lock:
             try:
-                await self._write_time_sync_on(ble_device, pre_flags)
+                await self._write_time_sync_on(pre_flags)
             except Exception:  # noqa: BLE001 — last chance, must be reported
                 _LOGGER.error(
                     "Time Sync could NOT be re-enabled after a cancelled sync — "
@@ -989,9 +1018,9 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.warning("Time Sync re-enabled after a cancelled sync")
 
-    async def _write_time_sync_on(self, ble_device, pre_flags: int) -> None:
+    async def _write_time_sync_on(self, pre_flags: int) -> None:
         """The re-enable write itself, in its own session (see the caller)."""
-        async with self._session(ble_device) as transport:
+        async with self._session() as transport:
             await transport.handshake()
             await transport.write(
                 self.register_profile.time_sync_reg,
@@ -1042,20 +1071,14 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         """
         self._refuse_if_read_only()
 
-        ble_device = async_ble_device_from_address(
-            self.hass, self._address, connectable=True
-        )
-        if ble_device is None:
-            raise HomeAssistantError(f"BLE device {self._address} not found")
-
         for attempt in range(1, self._write_attempts + 1):
             try:
                 # Serialize against the poll — one BLE central at a time.
-                async with self._ble_lock:
+                async with self._link_lock:
                     # Again under the lock: Read Only may have been switched on
                     # while this write was queued behind a poll.
                     self._refuse_if_read_only()
-                    async with self._session(ble_device) as transport:
+                    async with self._session() as transport:
                         await transport.handshake()
                         for reg, value in regs.items():
                             await transport.write(reg, value)
@@ -1065,6 +1088,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             except ValueError:
                 # Read-back mismatch — a retry would only mask an inverter clamp.
                 raise
+            except DeyeDeviceNotFound as exc:
+                raise HomeAssistantError(str(exc)) from exc
             except Exception as exc:
                 if attempt >= self._write_attempts:
                     _LOGGER.warning(

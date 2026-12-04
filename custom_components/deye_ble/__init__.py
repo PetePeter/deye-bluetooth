@@ -1,4 +1,4 @@
-"""Deye Bluetooth (Local) integration.
+"""Deye Local (Bluetooth / WiFi) integration.
 
 HA imports are deferred to function bodies so that the package can be imported
 without homeassistant installed (unit tests for protocol/registers/coordinator).
@@ -7,7 +7,21 @@ from __future__ import annotations
 
 import logging
 
-from .const import CONF_ADDRESS, CONF_LOGGER_SN, CONF_PROFILE, DOMAIN
+from .const import (
+    BLE_ONLY_OPTIONS,
+    CONF_ADDRESS,
+    CONF_HOST,
+    CONF_LOGGER_SN,
+    CONF_MAC,
+    CONF_PORT,
+    CONF_PROFILE,
+    CONF_UNIT,
+    DEFAULT_PORT,
+    DEFAULT_UNIT,
+    DOMAIN,
+    TRANSPORT_BLE,
+)
+from .helpers import entry_transport, is_tcp_entry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,20 +44,95 @@ def register_sync_clock_service(hass, coordinator) -> None:
     hass.services.async_register(DOMAIN, "sync_clock", _sync_clock_service)
 
 
+def _build_transport_factory(hass, entry, console_uuids):
+    """Build the transport factory, coordinator label, and persistence policy."""
+    if is_tcp_entry(entry):
+        host = entry.data[CONF_HOST]
+        port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+        unit = entry.data.get(CONF_UNIT, DEFAULT_UNIT)
+
+        def _make_tcp_transport():
+            from .tcp_transport import DeyeTcpTransport
+
+            return DeyeTcpTransport(host, port=port, unit=unit)
+
+        return f"{host}:{port}", _make_tcp_transport, True
+
+    if entry_transport(entry) != TRANSPORT_BLE:
+        raise ValueError(f"unsupported Deye transport: {entry_transport(entry)}")
+
+    address = entry.data[CONF_ADDRESS]
+
+    def _make_ble_transport():
+        from homeassistant.components.bluetooth import async_ble_device_from_address
+
+        from .transport import DeyeBleTransport
+        from .transport_base import DeyeDeviceNotFound
+
+        ble_device = async_ble_device_from_address(hass, address, connectable=True)
+        if ble_device is None:
+            raise DeyeDeviceNotFound(f"BLE device {address} not found")
+        return DeyeBleTransport(ble_device, **console_uuids)
+
+    return address, _make_ble_transport, False
+
+
+def _remove_ble_only_entities(hass, entry) -> None:
+    """Drop the BLE link-option entities a WiFi entry no longer provides."""
+    if not is_tcp_entry(entry):
+        return
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    sn = entry.data[CONF_LOGGER_SN]
+    for platform in ("number", "select"):
+        for option in BLE_ONLY_OPTIONS:
+            if entity_id := registry.async_get_entity_id(platform, DOMAIN, f"{sn}_{option}"):
+                registry.async_remove(entity_id)
+
+
+def _register_network_mac(hass, entry) -> None:
+    """Attach a TCP logger's learned STA MAC to its existing HA device."""
+    if not is_tcp_entry(entry):
+        return
+    if not (mac := entry.data.get(CONF_MAC)):
+        return
+    from homeassistant.helpers import device_registry as dr
+
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.data[CONF_LOGGER_SN])},
+        connections={(dr.CONNECTION_NETWORK_MAC, mac)},
+    )
+
+
+async def _learn_network_mac(hass, entry) -> None:
+    """Learn and persist a missing TCP logger MAC after its first poll."""
+    if not is_tcp_entry(entry):
+        return
+    if CONF_MAC in entry.data:
+        return
+
+    from .wifi_config_flow import lookup_mac
+
+    if mac := await lookup_mac(hass, entry.data[CONF_HOST]):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MAC: mac}
+        )
+
+
 async def async_setup_entry(hass, entry) -> bool:
     """Set up Deye BLE from a config entry."""
     from homeassistant.config_entries import ConfigEntry  # noqa: F811
 
-    address = entry.data[CONF_ADDRESS]
+    console_uuids: dict[str, str] = {}
+    address, _make_transport, persistent_transport = _build_transport_factory(
+        hass, entry, console_uuids
+    )
     logger_sn = entry.data[CONF_LOGGER_SN]
 
-    _LOGGER.info("Setting up Deye BLE for %s (%s)", logger_sn, address)
-
-    console_uuids: dict[str, str] = {}
-
-    def _make_transport(ble_device):
-        from .transport import DeyeBleTransport
-        return DeyeBleTransport(ble_device, **console_uuids)
+    transport_type = entry_transport(entry)
+    _LOGGER.info("Setting up Deye %s for %s (%s)", transport_type.upper(), logger_sn, address)
 
     from homeassistant.exceptions import ConfigEntryNotReady
 
@@ -59,6 +148,7 @@ async def async_setup_entry(hass, entry) -> bool:
         hass, address=address, transport_factory=_make_transport,
         profile=entry.data.get(CONF_PROFILE, r.PROFILE_THREE_PHASE),
         console_uuids=console_uuids,
+        persistent_transport=persistent_transport,
     )
     await coordinator.async_apply_options(entry.options)
 
@@ -76,7 +166,11 @@ async def async_setup_entry(hass, entry) -> bool:
 
     await coordinator.async_config_entry_first_refresh()
 
+    await _learn_network_mac(hass, entry)
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    _register_network_mac(hass, entry)
+    _remove_ble_only_entities(hass, entry)
 
     async def _on_options_update(hass, entry):
         await coordinator.async_apply_options(entry.options)
@@ -111,5 +205,5 @@ async def async_unload_entry(hass, entry) -> bool:
     ):
         coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
         if coordinator is not None:
-            await coordinator.async_close()  # release any held BLE link
+            await coordinator.async_close()  # release any held transport session
     return unload_ok
