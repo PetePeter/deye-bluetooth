@@ -16,6 +16,7 @@ from .const import (
     DOMAIN,
 )
 from .entity import OptionEntity, device_info
+from .helpers import is_tcp_entry
 from .models.base import Select as SelectDescription
 
 
@@ -23,7 +24,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SelectEntity] = [DeyeConnectionModeSelect(coordinator, entry)]
+    # WiFi entries always hold one link at the standard interval; the mode is BLE-only.
+    entities: list[SelectEntity] = (
+        [] if is_tcp_entry(entry) else [DeyeConnectionModeSelect(coordinator, entry)]
+    )
     for point in coordinator.model.write_points:
         if any(isinstance(show, SelectDescription) for show in point.shows):
             entities.append(DeyeModelSelect(coordinator, entry, point))

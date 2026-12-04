@@ -109,3 +109,28 @@ def test_zero_export_range_comes_from_the_model_point():
 
     assert (three_phase.native_min_value, three_phase.native_max_value) == (-15000, 100)
     assert (single_phase.native_min_value, single_phase.native_max_value) == (0, 100)
+
+
+@pytest.mark.parametrize("transport", ["ble", "tcp"])
+@pytest.mark.asyncio
+async def test_ble_link_options_are_hidden_on_wifi_entries(transport):
+    from types import SimpleNamespace
+
+    from custom_components.deye_ble import number, select
+    from custom_components.deye_ble.const import (
+        BLE_ONLY_OPTIONS,
+        CONF_TRANSPORT,
+        DOMAIN,
+    )
+
+    entry = SimpleNamespace(
+        entry_id="e", options={},
+        data={CONF_LOGGER_SN: "D25618391540", CONF_TRANSPORT: transport},
+    )
+    hass = SimpleNamespace(data={DOMAIN: {"e": FakeCoordinator()}})
+    added = []
+    await number.async_setup_entry(hass, entry, added.extend)
+    await select.async_setup_entry(hass, entry, added.extend)
+
+    options = {getattr(e, "_option", None) for e in added}
+    assert bool(options & BLE_ONLY_OPTIONS) == (transport == "ble")

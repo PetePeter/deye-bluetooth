@@ -86,6 +86,16 @@ def _flow(existing=()):
     return flow
 
 
+class _Releases:
+    """Counts coordinator link releases made before a TCP probe."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def release(self) -> None:
+        self.count += 1
+
+
 def _input(port: int, **overrides):
     return {
         CONF_HOST: "127.0.0.1",
@@ -123,20 +133,7 @@ async def test_wifi_step_keeps_logger_identity_and_stores_inverter_serial():
     }
 
 
-@pytest.mark.asyncio
-async def test_dhcp_known_tcp_logger_updates_ip_and_schedules_reload():
-    entry = SimpleNamespace(
-        entry_id="tcp-dhcp-entry",
-        data={
-            CONF_TRANSPORT: TRANSPORT_TCP,
-            CONF_HOST: "192.0.2.8",
-            CONF_MAC: "68:79:c4:aa:6b:2e",
-            CONF_LOGGER_SN: LOGGER_SN,
-        },
-    )
-    updated = []
-    reloads = []
-
+def _dhcp_tracking_flow(entry, updated, reloads):
     class ConfigEntries:
         def async_entries(self, domain):
             assert domain == DOMAIN
@@ -151,15 +148,45 @@ async def test_dhcp_known_tcp_logger_updates_ip_and_schedules_reload():
 
     flow = DeyeBleConfigFlow()
     flow.hass = SimpleNamespace(config_entries=ConfigEntries())
-    result = await flow.async_step_dhcp(SimpleNamespace(
-        macaddress="68:79:C4:AA:6B:2E", ip="192.0.2.9"
-    ))
+    return flow
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("served_serial", "moved"), [(INVERTER_SN, True), ("9999999999", False)]
+)
+async def test_dhcp_known_tcp_logger_follows_ip_only_when_inverter_matches(
+    served_serial, moved
+):
+    """A MAC match moves the host only if the new IP answers as our inverter.
+
+    Guards a range extender's MAC (learned via ARP) or an unrelated lease from
+    hijacking a working or static host.
+    """
+    server, port = await _tcp_server(serial=served_serial)
+    entry = SimpleNamespace(
+        entry_id="tcp-dhcp-entry",
+        title=LOGGER_SN,
+        data={
+            CONF_TRANSPORT: TRANSPORT_TCP,
+            CONF_HOST: "192.0.2.8",
+            CONF_PORT: port,
+            CONF_MAC: "68:79:c4:aa:6b:2e",
+            CONF_LOGGER_SN: LOGGER_SN,
+            CONF_INVERTER_SN: INVERTER_SN,
+        },
+    )
+    updated, reloads = [], []
+    flow = _dhcp_tracking_flow(entry, updated, reloads)
+    async with server:
+        result = await flow.async_step_dhcp(SimpleNamespace(
+            macaddress="68:79:C4:AA:6B:2E", ip="127.0.0.1"
+        ))
 
     assert result["type"].value == "abort"
     assert result["reason"] == "already_configured"
-    assert entry.data[CONF_HOST] == "192.0.2.9"
-    assert updated == [entry.data]
-    assert reloads == [entry.entry_id]
+    assert entry.data[CONF_HOST] == ("127.0.0.1" if moved else "192.0.2.8")
+    assert reloads == ([entry.entry_id] if moved else [])
 
 
 @pytest.mark.asyncio
@@ -403,7 +430,7 @@ async def test_tcp_options_form_keeps_shared_options_and_offers_both_transports(
     flow.__dict__["_config_entry"] = entry
     result = await flow.async_step_init()
 
-    assert result["description_placeholders"]["mac"] == "68:79:c4:aa:6b:2e"
+    assert "68:79:c4:aa:6b:2e" in result["description_placeholders"]["mac"]
 
     field_names = {key.schema for key in result["data_schema"].schema}
     assert {
@@ -562,6 +589,7 @@ async def test_tcp_to_ble_switch_shows_help_when_logger_is_not_discovered(monkey
 
 @pytest.mark.asyncio
 async def test_ble_to_tcp_switch_rejects_known_different_inverter():
+    _released = _Releases()
     entry = SimpleNamespace(
         entry_id="ble-known-inverter",
         unique_id="aa:bb:cc:dd:ee:ff",
@@ -582,9 +610,10 @@ async def test_ble_to_tcp_switch_rejects_known_different_inverter():
     flow.__dict__["_config_entry"] = entry
     flow.hass = SimpleNamespace(
         config_entries=ConfigEntries(),
-        data={DOMAIN: {entry.entry_id: SimpleNamespace(data={
-            "inverter_serial": "9999999999",
-        })}},
+        data={DOMAIN: {entry.entry_id: SimpleNamespace(
+            data={"inverter_serial": "9999999999"},
+            async_release_link=_released.release,
+        )}},
     )
     flow.async_create_entry = lambda data=None: {"type": "create_entry", "data": data}
     pending = await flow.async_step_init({
@@ -598,6 +627,7 @@ async def test_ble_to_tcp_switch_rejects_known_different_inverter():
 
     assert pending["step_id"] == "tcp"
     assert result["errors"] == {"base": "wrong_inverter"}
+    assert _released.count == 1
     assert entry.data == {
         CONF_ADDRESS: "aa:bb:cc:dd:ee:ff",
         CONF_LOGGER_SN: LOGGER_SN,
@@ -841,3 +871,48 @@ async def test_tcp_options_edit_revalidates_serial_and_updates_same_entry():
     assert entry.unique_id == LOGGER_SN
     assert entry.data[CONF_HOST] == "127.0.0.1"
     assert reloads == ["stable-tcp-entry"]
+
+
+@pytest.mark.asyncio
+async def test_ble_discovery_of_a_logger_already_on_wifi_aborts():
+    """BLE entries are keyed by BLE MAC, so unique_id alone misses this."""
+    wifi_entry = SimpleNamespace(data={
+        CONF_TRANSPORT: TRANSPORT_TCP, CONF_LOGGER_SN: LOGGER_SN,
+    })
+    flow = _flow([wifi_entry])
+    flow.async_abort = lambda **kwargs: {"type": "abort", **kwargs}
+    flow.context = {}
+
+    result = await flow.async_step_bluetooth(SimpleNamespace(
+        address="aa:bb:cc:dd:ee:ff", name=LOGGER_SN,
+    ))
+
+    assert result == {"type": "abort", "reason": "already_configured"}
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        {CONF_HOST: "127.0.0.1"},          # host typed without a learned MAC
+        {CONF_INVERTER_SN: INVERTER_SN},   # same inverter, e.g. a BLE entry
+    ],
+)
+@pytest.mark.asyncio
+async def test_dhcp_does_not_offer_an_already_configured_logger(existing, monkeypatch):
+    server, port = await _tcp_server()
+    entry = SimpleNamespace(entry_id="known", data={CONF_LOGGER_SN: LOGGER_SN, **existing})
+    flow = _flow([entry])
+    flow.async_abort = lambda **kwargs: {"type": "abort", **kwargs}
+    flow.context = {}
+    original_validate = config_flow_module.async_validate_tcp_inverter
+
+    async def validate(host, _port, unit, *args, **kwargs):
+        return await original_validate(host, port, unit, *args, **kwargs)
+
+    monkeypatch.setattr(config_flow_module, "async_validate_tcp_inverter", validate)
+    async with server:
+        result = await flow.async_step_dhcp(SimpleNamespace(
+            macaddress="68:79:c4:aa:6b:2e", ip="127.0.0.1",
+        ))
+
+    assert result == {"type": "abort", "reason": "already_configured"}

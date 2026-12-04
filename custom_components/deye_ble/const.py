@@ -25,6 +25,10 @@ CONF_LIVE_INTERVAL = "live_interval"
 CONF_SLOW_INTERVAL = "slow_interval"
 CONF_CLOUD_SYNC_INTERVAL = "cloud_sync_interval"
 CONF_CLOUD_WINDOW = "cloud_window"
+# Options that only shape a BLE link; a WiFi entry always holds one TCP link.
+BLE_ONLY_OPTIONS = frozenset({
+    CONF_CONNECTION_MODE, CONF_LIVE_INTERVAL, CONF_CLOUD_SYNC_INTERVAL, CONF_CLOUD_WINDOW,
+})
 # Pre-0.2 option keys, migrated by helpers.migrate_options.
 LEGACY_CONF_DRY_RUN = "dry_run"
 LEGACY_CONF_KEEPALIVE = "keepalive"

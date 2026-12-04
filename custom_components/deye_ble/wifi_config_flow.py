@@ -23,7 +23,12 @@ from .const import (
     PROFILE_AUTO,
     TRANSPORT_TCP,
 )
-from .helpers import apply_profile_choice, parse_proc_arp, validate_logger_sn
+from .helpers import (
+    apply_profile_choice,
+    int_range,
+    parse_proc_arp,
+    validate_logger_sn,
+)
 from .tcp_transport import DeyeTcpTransport
 from .transport_base import DeyeTransportError
 
@@ -92,14 +97,31 @@ async def async_validate_tcp_inverter(
     return inverter_sn
 
 
+def logger_sn_configured(hass, logger_sn: str) -> bool:
+    """True when any entry (BLE or TCP) already owns this logger serial.
+
+    BLE entries are keyed by the BLE MAC and TCP entries by the logger SN, so
+    unique_id alone cannot catch the same logger added over the other path.
+    """
+    return any(
+        entry.data.get(CONF_LOGGER_SN) == logger_sn
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    )
+
+
+def entry_inverter_sn(hass, entry) -> str | None:
+    """The inverter serial an entry is known to talk to, if any."""
+    if stored := entry.data.get(CONF_INVERTER_SN):
+        return stored
+    coordinator = getattr(hass, "data", {}).get(DOMAIN, {}).get(entry.entry_id)
+    return (getattr(coordinator, "data", None) or {}).get("inverter_serial")
+
+
 async def async_create_tcp_entry(
     flow, logger_sn: str, host: str, port: int, unit: int, inverter_sn: str, mac: str | None = None
 ):
     """Create a TCP entry after checking its logger identity is unused."""
-    if any(
-        entry.data.get(CONF_LOGGER_SN) == logger_sn
-        for entry in flow.hass.config_entries.async_entries(DOMAIN)
-    ):
+    if logger_sn_configured(flow.hass, logger_sn):
         return flow.async_abort(reason="already_configured")
     await flow.async_set_unique_id(logger_sn)
     flow._abort_if_unique_id_configured()
@@ -116,19 +138,7 @@ async def async_create_tcp_entry(
     return flow.async_create_entry(title=logger_sn, data=data)
 
 
-def _known_inverter_sn(flow) -> str | None:
-    """Return an inverter serial already learned by this entry, if available."""
-    entry = flow.config_entry
-    if stored := entry.data.get(CONF_INVERTER_SN):
-        return stored
-
-    coordinators = getattr(flow.hass, "data", {}).get(DOMAIN, {})
-    coordinator = coordinators.get(entry.entry_id)
-    values = getattr(coordinator, "data", None) or {}
-    return values.get("inverter_serial")
-
-
-async def async_step_wifi(flow, user_input, int_range):
+async def async_step_wifi(flow, user_input):
     """Create a WiFi entry after validating its ID and inverter reply."""
     errors: dict[str, str] = {}
     if user_input is not None:
@@ -159,13 +169,17 @@ async def async_step_wifi(flow, user_input, int_range):
     return flow.async_show_form(step_id="wifi", data_schema=schema, errors=errors)
 
 
-async def async_step_tcp_options(flow, user_input, int_range):
+async def async_step_tcp_options(flow, user_input):
     """Edit TCP connection data on the existing config entry."""
     entry = flow.config_entry
     errors: dict[str, str] = {}
     if user_input is not None:
         host = user_input[CONF_HOST].strip()
-        expected_inverter_sn = _known_inverter_sn(flow)
+        expected_inverter_sn = entry_inverter_sn(flow.hass, entry)
+        # The logger takes one Modbus TCP client: free our own held link
+        # before probing, or the probe is refused. The entry reloads after.
+        if coordinator := getattr(flow.hass, "data", {}).get(DOMAIN, {}).get(entry.entry_id):
+            await coordinator.async_release_link()
         try:
             inverter_sn = await async_validate_tcp_inverter(
                 host,

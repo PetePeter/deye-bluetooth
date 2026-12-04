@@ -100,11 +100,19 @@ The config flow supports Bluetooth and WiFi paths:
 | Path | Description |
 |------|-------------|
 | **BLE Discovery** | If the logger is advertising nearby, HA discovers it automatically via service UUID `00000922-...`. Confirm by entering the logger serial number. |
-| **Manual** | Pick a discovered BLE device from the list, then enter the logger serial number. |
+| **Manual (Bluetooth)** | Pick a discovered BLE device from the list, then enter the logger serial number. |
+| **WiFi** | Enter the logger's IP address, Modbus TCP port/unit and serial number (see below). |
+| **DHCP Discovery** | A device on your LAN that answers Modbus TCP is offered for setup; enter the logger serial to confirm. Loggers that are already configured are not offered, and the card can be ignored. |
+
+A logger is configured once: adding the same logger serial again, over either
+path, is refused. Switch an existing entry between Bluetooth and WiFi in
+**Options** instead.
 
 The **logger serial number** (e.g. `DEYE00000001`) is the BLE advertised name
-printed on the logger stick. It becomes the config entry's unique identifier and
-drives all entity unique IDs.
+printed on the logger stick. It drives all entity unique IDs. Bluetooth entries
+are identified by the logger's BLE address, WiFi entries by the logger serial.
+Over WiFi only the inverter serial is read back, so type the logger serial
+carefully.
 
 ### WiFi (Modbus TCP)
 
@@ -116,8 +124,17 @@ IP address, port (`502` by default), unit ID (`1` by default), and logger serial
 number. The integration reads the serial number from the inverter to validate
 the connection.
 
+A WiFi entry holds one Modbus TCP connection open and polls at the standard
+interval. Connection Mode, Live interval and the Cloud quiet window are
+Bluetooth-only: they are hidden from Options and not created as entities on
+WiFi entries. The logger typically accepts one Modbus TCP client, so the
+integration releases its connection before checking a changed address or
+dumping registers, and reconnects once when a held connection has gone stale.
+
 When the integration knows the logger's MAC address, it tracks the logger's
-DHCP address and updates the saved IP when the address changes. A static DHCP
+DHCP address. A new address is adopted only after it answers with this entry's
+inverter serial, so a range extender's MAC or a static host is never
+overwritten by an unrelated lease. A static DHCP
 lease for the logger is recommended so its address remains predictable. DHCP
 discovery usually does not cross VLAN boundaries; keep the logger and Home
 Assistant on the same VLAN or configure the connection manually if discovery is
@@ -158,11 +175,11 @@ After setup, **Settings → Devices & Services → Deye Local (Bluetooth / WiFi)
 | Option | Default | Description |
 |--------|---------|-------------|
 | **Read Only** | ON | Refuses every inverter write and clock sync with an error; the entity keeps the inverter's value. Also the `Read Only` switch. |
-| **Connection Mode** | Standard | See below. Also the `Connection Mode` select. |
+| **Connection Mode** | Standard | See below. Also the `Connection Mode` select. Bluetooth only. |
 | **Standard poll interval** | 60 s | Poll interval in Standard mode (30–600 s). |
-| **Live poll interval** | 5 s | Poll interval in both Live modes (2–60 s). |
+| **Live poll interval** | 5 s | Poll interval in both Live modes (2–60 s). Bluetooth only. |
 | **Slow poll interval** | 300 s | Slow tier (settings, clock, BMS limits, lifetime info), 300–3600 s. |
-| **Cloud quiet window every / length** | 300 s / 30 s | Live + Deye Cloud only. |
+| **Cloud quiet window every / length** | 300 s / 30 s | Live + Deye Cloud only (Bluetooth). |
 | **Reassert** | OFF | If a cloud/app write changes a register that HA last set, re-apply the HA value on the next poll cycle. |
 | **Inverter type** | detected | Auto-detect / Three-phase / Single-phase / String (on-grid). Pins the register map; saving a change reloads the integration. |
 
@@ -327,7 +344,8 @@ protecting against erroneous writes. Instead, it exposes:
   and `Inverter Problem` (tripped when any alarm or fault bit is active in registers 101–108).
 
 Every profile also gets the CONFIG entities `Read Only`, `Connection Mode` and
-the poll-interval numbers.
+the poll-interval numbers (WiFi entries get only `Read Only`, the standard and
+slow intervals).
 
 ### Intentionally not implemented
 

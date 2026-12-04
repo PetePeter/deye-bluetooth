@@ -261,6 +261,11 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         async with self._link_lock:
             await self._drop_persistent()
 
+    async def async_release_link(self) -> None:
+        """Free the held link so another client (a probe, the app) can connect."""
+        async with self._link_lock:
+            await self._drop_persistent()
+
     async def _drop_persistent(self) -> None:
         """Disconnect and forget the reused transport, best-effort."""
         transport, self._persistent = self._persistent, None
@@ -361,11 +366,7 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
             # a dirty mark that arrived mid-poll without the slow tier being read.
             tiers = self._due_tiers()
 
-            async with self._link_lock:
-                async with self._session() as transport:
-                    data, slow_complete = await async_read_tiers(
-                        transport, profile=self._profile, tiers=tiers,
-                    )
+            data, slow_complete = await self._read_tiers(tiers)
         except Exception as e:
             return self._handle_poll_failure(e)
 
@@ -426,6 +427,28 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
                         _LOGGER.warning("reassert write to 0x%04X failed: %s", reg, e)
 
         return data
+
+    async def _read_tiers(self, tiers: set[str]):
+        """Read the due tiers, retrying once on a fresh link if a reused one failed.
+
+        A held link can be closed by the logger while idle; that only shows on
+        the next read, so a stale socket should cost a reconnect, not a poll.
+        """
+        async with self._link_lock:
+            reused = self._persistent is not None
+            try:
+                async with self._session() as transport:
+                    return await async_read_tiers(
+                        transport, profile=self._profile, tiers=tiers,
+                    )
+            except Exception as exc:  # noqa: BLE001 — retried once, then raised
+                if not reused:
+                    raise
+                _LOGGER.debug("reused link failed (%s); reconnecting once", exc)
+            async with self._session() as transport:
+                return await async_read_tiers(
+                    transport, profile=self._profile, tiers=tiers,
+                )
 
     def _with_sync_outcome(self, data: dict | None) -> dict:
         """Stamp the last clock-sync result onto a data snapshot.
@@ -501,6 +524,8 @@ class DeyeBleCoordinator(DataUpdateCoordinator):
         """
         lines: list[str] = []
         async with self._link_lock:
+            # Our own held link would occupy the logger's only client slot.
+            await self._drop_persistent()
             try:
                 transport = self._transport_factory()
             except DeyeDeviceNotFound as exc:

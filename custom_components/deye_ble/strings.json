@@ -18,7 +18,7 @@
       },
       "wifi": {
         "title": "Deye WiFi",
-        "description": "Enable Modbus TCP on logger Link1 or Link2. See README for instructions.",
+        "description": "Enable Modbus TCP on logger Link2 (recommended). See README for instructions.",
         "data": {
           "host": "Logger IP address",
           "port": "Modbus TCP port",
@@ -27,7 +27,7 @@
         },
         "data_description": {
           "host": "Enter the logger's IP address on your local network.",
-          "logger_sn": "Enter the serial printed on the logger; it is verified against the connected device."
+          "logger_sn": "Enter the serial printed on the logger (not the inverter). It becomes this entry's identity; only the inverter serial is read back over Modbus TCP."
         }
       },
       "confirm": {
@@ -63,7 +63,7 @@
     "step": {
       "init": {
         "title": "Deye inverter options",
-        "description": "Learned logger MAC address: {mac}. This value is detected automatically and cannot be edited here.",
+        "description": "{mac}",
         "data": {
           "transport": "Transport",
           "read_only": "Read only (block every inverter write)",
@@ -85,7 +85,7 @@
       },
       "tcp": {
         "title": "Deye WiFi connection",
-        "description": "Enable Modbus TCP on logger Link1 or Link2. When this entry already knows the inverter serial, the connection must match it.",
+        "description": "Enable Modbus TCP on logger Link2 (recommended). When this entry already knows the inverter serial, the connection must match it.",
         "data": {
           "host": "Logger IP address",
           "port": "Modbus TCP port",

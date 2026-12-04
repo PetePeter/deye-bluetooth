@@ -751,3 +751,41 @@ class TestKeepalive:
             await coordinator._async_update_data()
 
         assert "10.98.2.22:502" in caplog.text
+
+
+class TestReusedLinkRetry:
+    """A held link the peer closed while idle costs a reconnect, not a poll."""
+
+    @pytest.mark.asyncio
+    async def test_stale_reused_link_is_retried_once_on_a_fresh_link(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None, address="10.98.2.22:502",
+            transport_factory=factory, persistent_transport=True,
+        )
+        await coordinator._async_update_data()       # holds T1
+        created[0]._fail_on_block = -1               # T1 went stale
+
+        data = await coordinator._async_update_data()
+
+        assert len(created) == 2
+        assert created[0].disconnects == 1           # stale link dropped
+        assert coordinator._consecutive_failures == 0
+        assert data
+
+    @pytest.mark.asyncio
+    async def test_dump_registers_frees_the_held_link_first(self):
+        from custom_components.deye_ble.coordinator import DeyeBleCoordinator
+
+        factory, created = _counting_factory()
+        coordinator = DeyeBleCoordinator(
+            hass=None, address="10.98.2.22:502",
+            transport_factory=factory, persistent_transport=True,
+        )
+        await coordinator._async_update_data()       # holds T1
+        await coordinator.async_dump_registers(0, 16)
+
+        assert created[0].disconnects == 1
+        assert coordinator._persistent is None

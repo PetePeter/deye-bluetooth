@@ -67,13 +67,21 @@ from .const import (
     MIN_SLOW_INTERVAL,
 )
 from . import models as r
-from .helpers import apply_profile_choice, validate_logger_sn
+from .helpers import (
+    apply_profile_choice,
+    entry_transport,
+    int_range,
+    is_tcp_entry,
+    validate_logger_sn,
+)
 from .wifi_config_flow import (
     TcpConfigError,
     async_create_tcp_entry,
     async_step_tcp_options,
     async_step_wifi,
     async_validate_tcp_inverter,
+    entry_inverter_sn,
+    logger_sn_configured,
 )
 
 if TYPE_CHECKING:
@@ -129,17 +137,19 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Track known TCP loggers and offer unknown Modbus devices for setup."""
         mac = format_mac(discovery_info.macaddress)
         host = str(discovery_info.ip)
-        for entry in self.hass.config_entries.async_entries(DOMAIN):
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        for entry in entries:
             entry_mac = entry.data.get(CONF_MAC)
-            if not entry_mac or format_mac(entry_mac) != mac:
-                continue
-            if entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE) == TRANSPORT_TCP:
-                if entry.data.get(CONF_HOST) != host:
-                    self.hass.config_entries.async_update_entry(
-                        entry, data={**entry.data, CONF_HOST: host}
-                    )
-                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            if entry_mac and format_mac(entry_mac) == mac:
+                if is_tcp_entry(entry) and entry.data.get(CONF_HOST) != host:
+                    await self._async_follow_dhcp_host(entry, host)
+                return self.async_abort(reason="already_configured")
+        if any(entry.data.get(CONF_HOST) == host for entry in entries):
             return self.async_abort(reason="already_configured")
+
+        # Keyed by MAC so the card can be ignored and repeat leases dedupe.
+        await self.async_set_unique_id(mac)
+        self._abort_if_unique_id_configured()
 
         try:
             inverter_sn = await async_validate_tcp_inverter(
@@ -147,12 +157,40 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         except TcpConfigError:
             return self.async_abort(reason="not_modbus")
+        if any(entry_inverter_sn(self.hass, e) == inverter_sn for e in entries):
+            return self.async_abort(reason="already_configured")
 
         self._discovered_host = host
         self._discovered_mac = mac
         self._discovered_inverter_sn = inverter_sn
         self.context["title_placeholders"] = {"name": host}
         return await self.async_step_dhcp_confirm()
+
+    async def _async_follow_dhcp_host(self, entry, host: str) -> None:
+        """Move a TCP entry to its new DHCP address once the inverter matches.
+
+        The learned MAC can belong to a range extender rather than the logger,
+        and a static host must not be overwritten by an unrelated lease, so
+        the new address has to answer with this entry's inverter serial.
+        """
+        expected = entry_inverter_sn(self.hass, entry)
+        if expected is None:
+            return
+        try:
+            await async_validate_tcp_inverter(
+                host,
+                entry.data.get(CONF_PORT, DEFAULT_PORT),
+                entry.data.get(CONF_UNIT, DEFAULT_UNIT),
+                expected,
+                timeout=2,
+            )
+        except TcpConfigError as exc:
+            _LOGGER.debug("DHCP %s not adopted for %s: %s", host, entry.title, exc.code)
+            return
+        self.hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: host}
+        )
+        self.hass.config_entries.async_schedule_reload(entry.entry_id)
 
     async def async_step_dhcp_confirm(
         self, user_input: dict | None = None
@@ -244,9 +282,11 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict | None = None
     ) -> ConfigFlowResult:
         """Configure a logger over Modbus TCP after verifying its serial."""
-        return await async_step_wifi(self, user_input, _int_range)
+        return await async_step_wifi(self, user_input)
 
     def _create_entry(self, sn: str) -> ConfigFlowResult:
+        if logger_sn_configured(self.hass, sn):
+            return self.async_abort(reason="already_configured")
         return self.async_create_entry(
             title=self._discovered_name or sn,
             data={
@@ -297,9 +337,6 @@ class DeyeBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-def _int_range(lo: int, hi: int):
-    return vol.All(vol.Coerce(int), vol.Range(min=lo, max=hi))
-
 
 class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
     """Options: read-only lock, connection mode, poll tiers, reassert, profile.
@@ -313,7 +350,7 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_tcp(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Configure or update Modbus TCP on the existing entry."""
-        return await async_step_tcp_options(self, user_input, _int_range)
+        return await async_step_tcp_options(self, user_input)
 
     async def _async_switch_tcp_to_ble(self, user_input: dict) -> ConfigFlowResult | None:
         """Switch this TCP entry to its nearby Bluetooth logger in place."""
@@ -342,7 +379,7 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         entry = self.config_entry
-        current_transport = entry.data.get(CONF_TRANSPORT, TRANSPORT_BLE)
+        current_transport = entry_transport(entry)
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -384,20 +421,20 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
                         for mode, label in CONNECTION_MODE_LABELS.items()
                     ])
                 ),
-                opt(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL): _int_range(
+                opt(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL): int_range(
                     MIN_LIVE_INTERVAL, MAX_LIVE_INTERVAL
                 ),
-                opt(CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL): _int_range(
+                opt(CONF_CLOUD_SYNC_INTERVAL, DEFAULT_CLOUD_SYNC_INTERVAL): int_range(
                     MIN_CLOUD_SYNC_INTERVAL, MAX_CLOUD_SYNC_INTERVAL
                 ),
-                opt(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW): _int_range(
+                opt(CONF_CLOUD_WINDOW, DEFAULT_CLOUD_WINDOW): int_range(
                     MIN_CLOUD_WINDOW, MAX_CLOUD_WINDOW
                 ),
             } if current_transport != TRANSPORT_TCP else {}),
-            opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL): _int_range(
+            opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL): int_range(
                 MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL
             ),
-            opt(CONF_SLOW_INTERVAL, DEFAULT_SLOW_INTERVAL): _int_range(
+            opt(CONF_SLOW_INTERVAL, DEFAULT_SLOW_INTERVAL): int_range(
                 MIN_SLOW_INTERVAL, MAX_SLOW_INTERVAL
             ),
             opt(CONF_REASSERT, DEFAULT_REASSERT): bool,
@@ -416,6 +453,11 @@ class DeyeBleOptionsFlowHandler(config_entries.OptionsFlow):
             data_schema=schema,
             errors=errors,
             description_placeholders={
-                "mac": entry.data.get(CONF_MAC) or "Not learned"
+                "mac": (
+                    f"Learned logger MAC address: {entry.data.get(CONF_MAC) or 'not learned yet'}. "
+                    "It is detected automatically and cannot be edited here."
+                    if current_transport == TRANSPORT_TCP
+                    else ""
+                )
             },
         )
