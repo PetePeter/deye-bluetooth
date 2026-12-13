@@ -524,3 +524,9 @@ def test_solar_sell_decode():
     # 0x008D (141): 1 = solar sell on (confirmed by live MITM write-diff).
     assert r.decode({141: [1]})["solar_sell_enabled"] is True
     assert r.decode({141: [0]})["solar_sell_enabled"] is False
+
+
+def test_asymmetric_output_decode():
+    # 0x00ED (237): 1 = asymmetric output on (MITM write-diff + live BLE write).
+    assert r.decode({237: [1]})["asymmetric_output"] is True
+    assert r.decode({237: [0]})["asymmetric_output"] is False

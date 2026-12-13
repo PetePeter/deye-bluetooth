@@ -11,6 +11,7 @@ class KeyMeaning:
 
 
 KEY_MEANINGS = {
+    "asymmetric_output": "Whether asymmetric (unbalanced per-phase) inverter output is enabled.",
     "alarm": "Named active inverter alarm bits.",
     "alarm_code": "Raw inverter alarm bitfield value.",
     "batt_low_soc": "Battery low-warning state-of-charge threshold.",

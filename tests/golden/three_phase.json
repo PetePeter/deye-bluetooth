@@ -530,6 +530,14 @@
   {
     "device_class": "switch",
     "entity_category": null,
+    "name": "Asymmetric Output",
+    "platform": "switch",
+    "unique_id": "P1196-GOLDEN_asymmetric_output",
+    "unit": null
+  },
+  {
+    "device_class": "switch",
+    "entity_category": null,
     "name": "Gen Peak Shaving",
     "platform": "switch",
     "unique_id": "P1196-GOLDEN_gen_peak_shaving",
